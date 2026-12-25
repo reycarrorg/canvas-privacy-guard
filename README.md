@@ -2,24 +2,18 @@
 
 Canvas Privacy Guard is a public, research-first project for understanding and reducing nonessential telemetry in Canvas LMS without falsifying assessment records, bypassing authentication, or interfering with answer saving and submission.
 
-## Development checkpoint — 2026-12-24
+## Development checkpoint — 2026-12-25
 
-Observation-only research preview. Latest local synthetic report: 51 tests and policy checks passed. Isolated real-browser frame discovery and lifecycle remain unverified; no live institution testing or production traffic enforcement.
+**Observation-only research preview.** The exact open [PR #5](https://github.com/reycarrorg/canvas-privacy-guard/pull/5) was independently checked with 51 synthetic tests, 24 in-memory flows, and Markdown, contract and policy validation. Traffic remained ALLOW-only; no real institution, school account, or graded assessment was used.
 
-- [Current development record and complete open issue/PR inventory](docs/DEVELOPMENT_CHECKPOINT_2026-12-24.md)
-- [Issues (2 open at checkpoint)](https://github.com/reycarrorg/canvas-privacy-guard/issues)
-- [Pull requests (1 open at checkpoint)](https://github.com/reycarrorg/canvas-privacy-guard/pulls)
+The separate [draft PR #8](https://github.com/reycarrorg/canvas-privacy-guard/pull/8) documents evidence boundaries and the distinction between source checks and interactive browser acceptance. Neither proposal is a merged or released implementation.
 
-### Remaining acceptance work
+- [December 24 development record](docs/DEVELOPMENT_CHECKPOINT_2026-12-24.md)
+- [#6 — isolated browser fixtures and observation boundaries](https://github.com/reycarrorg/canvas-privacy-guard/issues/6)
+- [#7 — preview readiness and evidence documentation](https://github.com/reycarrorg/canvas-privacy-guard/issues/7)
+- [Issues](https://github.com/reycarrorg/canvas-privacy-guard/issues) · [Pull requests](https://github.com/reycarrorg/canvas-privacy-guard/pulls)
 
-- [#7: Document evidence boundaries and preview readiness](https://github.com/reycarrorg/canvas-privacy-guard/issues/7)
-- [#6: Verify observation-only extension in isolated browser fixtures](https://github.com/reycarrorg/canvas-privacy-guard/issues/6)
-
-### Pull request review
-
-1 open pull request (including 0 drafts). Review individually against the current development checkpoint; open does not mean approved or merged.
-
-Project goals prioritize local processing, privacy, transparent source, performance and practical quality-of-life improvements where applicable. Installation and usage instructions below describe the repository's verified or documented baseline; local work and pending reviews are not a consumer-ready release. Existing licenses and third-party notices continue to apply.
+Remaining gates include real interactive permission grant/revoke, external-frame discovery under the permitted scope, Firefox lifecycle and package verification. Passing synthetic checks does not grant authority to enforce traffic or test real student data.
 
 ## Project status
 
