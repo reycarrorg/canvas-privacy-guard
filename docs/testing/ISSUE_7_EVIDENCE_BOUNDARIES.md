@@ -7,6 +7,19 @@ Status: **Research preview; observation-only (`ALLOW`); no release or enforcemen
 - **Canonical `main` baseline:** `ce4631ca14d0daee692862f57a2b797c45ac32b6` (*Surface current development status, issues, and pull requests in README*), descending from `968e8fb10209a7e9c91965716b7ab56f3a37e8bf`.
 - **Distinct synthetic `#6` scratch verification (not merged into `main`):** An independent scratch branch (`test/issue6-observation-boundary` off `ce4631ca14d0daee692862f57a2b797c45ac32b6`) passed **52/52** Node synthetic tests (`node --test tests/gate2/*.test.mjs`), confirming the same `start()`/wakeup race behavior already addressed in the separate dirty local `968e8fb` checkout (`54/54` local tests). Neither local dirty work nor scratch branches alter canonical `main`.
 
+### Reconciled review candidates
+
+| Source checked | Node tests passed | Extension files per browser |
+| --- | ---: | ---: |
+| Baseline `ce4631c` | 49 | 14 |
+| [Local audit export](https://github.com/reycarrorg/canvas-privacy-guard/pull/5) at `42b1b4f` | 63 | 15 |
+| [Lifecycle fixes](https://github.com/reycarrorg/canvas-privacy-guard/pull/10) at `c8805c0` | 65 | 14 |
+| Temporary combination of the two candidates | 79 | 15 |
+
+The combined source passed all 24 in-memory flows. A disposable Chromium 141 fixture exercised the actual popup and two synthetic cross-origin frames. The fixture supplied permission, tab and request events, so browser delivery of external frames remains unverified. Seven separate popup checks covered delayed preview and save replies, stale data, a valid download request and one-shot use. No live site or personal account was involved.
+
+In-memory ZIP checks for Chromium and Firefox verified member bytes, manifest entry points and CRC integrity. The export branch adds `shared/audit-export.mjs`. These checks do not test installation, browser prompts, service-worker wakeups or the OS download manager.
+
 ## 2. Confirmed Synthetic Evidence vs. Real-Browser / Physical Gates
 
 | Area | Confirmed Synthetic Evidence (`FakeBrowser` / Isolated Fixture) | Remaining Real-Browser / Physical Gate |
@@ -32,6 +45,6 @@ node --test tests/gate2/*.test.mjs
 node tests/gate2/synthetic-harness.mjs
 ```
 
-Source-only offline package inventory & manifest parity (inspecting [Chromium manifest](../../extension/manifest.chromium.json) and [Firefox manifest](../../extension/manifest.firefox.json) together with `extension/background/<target>.mjs`, `extension/shared/*.mjs`, and `extension/ui/*` into a temporary ZIP):
+Baseline offline package inventory and manifest parity at `ce4631c` (inspecting [Chromium manifest](../../extension/manifest.chromium.json) and [Firefox manifest](../../extension/manifest.firefox.json) together with `extension/background/<target>.mjs`, `extension/shared/*.mjs`, and `extension/ui/*` into a temporary ZIP):
 
 - Both targets declare exact `permissions: ["activeTab", "alarms", "storage", "webRequest"]`, `host_permissions: ["https://canvas.test.invalid/*", "https://optional.test.invalid/*"]`, `optional_host_permissions: ["https://*.instructure.com/*"]`, `incognito: "not_allowed"`, and `background.type: "module"` (14 extension files per target, excluding tests and docs).
