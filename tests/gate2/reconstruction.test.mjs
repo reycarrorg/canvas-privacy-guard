@@ -137,3 +137,44 @@ test("continuous tab changes stop reconstruction without attaching a listener", 
   await adapter.reconstruct();
   assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
 });
+
+async function withActivity() {
+  const browser = makeFakeBrowser();
+  const adapter = createObservationAdapter(browser, "synthetic");
+  await adapter.start();
+  browser.webRequest.onBeforeRequest.emitSync({
+    url: "https://optional.test.invalid/collect", initiator: CANVAS,
+    method: "POST", type: "beacon", tabId: 1, parentFrameId: -1,
+  });
+  await flushAsyncWork();
+  assert.equal(browser.storage.local.data.gate2Activity.length, 1);
+  return { browser, adapter };
+}
+
+test("a delayed popup read cannot revive records after confirmed deletion", async () => {
+  const { browser, adapter } = await withActivity();
+  const storage = holdFirstRead(browser.storage.local, "get");
+  const read = adapter.handleMessage({ command: "GET_VIEW" });
+  await storage.entered;
+  const deletion = adapter.handleMessage({ command: "DELETE_ACTIVITY" });
+  await flushAsyncWork();
+  storage.release();
+  await read;
+  assert.equal((await deletion).ok, true);
+  assert.equal((await adapter.handleMessage({ command: "TOGGLE_DISABLED" })).ok, true);
+  assert.deepEqual(browser.storage.local.data.gate2Activity ?? [], []);
+});
+
+for (const command of ["TOGGLE_DISABLED", "REMOVE_ENROLLMENT", "ENROLL_ORIGIN"]) {
+  for (const order of ["before", "after"]) {
+    test(`deletion survives a concurrent ${command} started ${order} the delete request`, async () => {
+      const { browser, adapter } = await withActivity();
+      const commands = [{ command, origin: CANVAS }, { command: "DELETE_ACTIVITY" }];
+      if (order === "after") commands.reverse();
+      const replies = await Promise.all(commands.map((message) => adapter.handleMessage(message)));
+      assert.equal(replies.every((response) => response.ok), true);
+      assert.deepEqual(browser.storage.local.data.gate2Activity ?? [], []);
+      assert.deepEqual((await adapter.handleMessage({ command: "GET_VIEW" })).view.activity, []);
+    });
+  }
+}

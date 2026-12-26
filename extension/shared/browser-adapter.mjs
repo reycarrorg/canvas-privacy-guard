@@ -99,6 +99,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
   const pausedTabs = new Map();
   let activityQueue = Promise.resolve();
   let committedActivity = [];
+  let deletionRevision = 0;
   let residualPermissionCount = 0;
   const now = typeof options.now === "function" ? options.now : () => Date.now();
   const monotonic = typeof options.monotonic === "function" ? options.monotonic : () => performance.now();
@@ -122,11 +123,17 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     reconstructionVersion += 1;
     observationGeneration += 1;
     detachRequestObserver();
-    return structuredClone(committedActivity);
+    return activityBaseline();
   }
 
-  async function restoreActivityBaseline(baseline) {
+  function activityBaseline() {
+    return { revision: deletionRevision, records: structuredClone(committedActivity) };
+  }
+
+  async function restoreActivityBaseline({ revision, records: baseline }) {
     await enqueueActivity(async () => {
+      // A concurrent delete takes precedence over every older rollback.
+      if (revision !== deletionRevision) return;
       if (baseline.length === 0) {
         await callApi(browserApi.storage.local, "remove", ACTIVITY_KEY);
       } else {
@@ -144,7 +151,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       return;
     }
     pausedTabs.set(key, assessment);
-    const baseline = structuredClone(committedActivity);
+    const baseline = activityBaseline();
     observationGeneration += 1;
     detachRequestObserver();
     dispatch({
@@ -330,9 +337,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       const ruleStateEmpty = Array.isArray(rules) && rules.length === 0;
       const settings = await readSettings();
       if (version !== reconstructionVersion) return coreState;
-      await activityQueue;
-      if (version !== reconstructionVersion) return coreState;
-      await readActivity();
+      await enqueueActivity(readActivity);
       if (version !== reconstructionVersion) return coreState;
       const permissions = await inspectPermissions(
         settings.enrolledOrigins[0] || null,
@@ -490,7 +495,10 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       await callApi(browserApi.alarms, "clear", RETENTION_ALARM);
       const readback = await callApi(browserApi.storage.local, "get", ACTIVITY_KEY);
       const empty = readback?.[ACTIVITY_KEY] === undefined;
-      if (empty) committedActivity = [];
+      if (empty) {
+        deletionRevision += 1;
+        committedActivity = [];
+      }
       return empty;
     });
     dispatch({ kind: "DELETE_ACTIVITY", readbackEmpty, nowMonotonic: monotonic() });
@@ -501,8 +509,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     if (!message || typeof message !== "object") return { ok: false, code: "INVALID_COMMAND" };
     try {
       if (message.command === "GET_VIEW") {
-        await activityQueue;
-        const activity = await readActivity();
+        const activity = await enqueueActivity(readActivity);
         const settings = await readSettings();
         return {
           ok: true,
@@ -528,8 +535,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       } else {
         return { ok: false, code: "UNKNOWN_COMMAND" };
       }
-      await activityQueue;
-      const activity = await readActivity();
+      const activity = await enqueueActivity(readActivity);
       const settings = await readSettings();
       return {
         ok: true,
