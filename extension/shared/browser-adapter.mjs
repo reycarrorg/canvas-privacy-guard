@@ -101,7 +101,8 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
   let activityQueue = Promise.resolve();
   let privacyQueue = Promise.resolve();
   let pendingPrivacyActions = 0;
-  let committedActivity = [];
+  // A command can arrive before startup has read the retained records.
+  let committedActivity = null;
   let deletionRevision = 0;
   let residualPermissionCount = 0;
   const now = typeof options.now === "function" ? options.now : () => Date.now();
@@ -152,7 +153,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
   async function restoreActivityBaseline({ revision, records: baseline }) {
     await enqueueActivity(async () => {
       // A concurrent delete takes precedence over every older rollback.
-      if (revision !== deletionRevision) return;
+      if (revision !== deletionRevision || baseline === null) return;
       if (baseline.length === 0) {
         await callApi(browserApi.storage.local, "remove", ACTIVITY_KEY);
       } else {

@@ -257,3 +257,30 @@ for (const command of ["TOGGLE_DISABLED", "REMOVE_ENROLLMENT", "ENROLL_ORIGIN"])
     });
   }
 }
+
+for (const [command, expected] of [
+  ["TOGGLE_DISABLED", "DISABLED"],
+  ["REMOVE_ENROLLMENT", "NO_PERMISSION"],
+]) {
+  test("startup " + command + " preserves retained activity before the first read", async () => {
+    const prior = await withActivity();
+    const activity = structuredClone(prior.browser.storage.local.data.gate2Activity);
+    const browser = makeFakeBrowser({ activity });
+    const adapter = createObservationAdapter(browser, "synthetic");
+    const read = holdFirstRead(browser.storage.local, "get");
+    const startup = adapter.start();
+    await read.entered;
+    const action = adapter.handleMessage({ command });
+    assert.equal(adapter.isRequestObserverAttached(), false);
+    read.release();
+    const [, reply] = await Promise.all([startup, action]);
+    assert.equal(reply.ok, true);
+    assert.equal(reply.view.state, expected);
+    assert.equal(adapter.isRequestObserverAttached(), false);
+    assert.deepEqual(browser.storage.local.data.gate2Activity, activity);
+    const audit = await adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+    assert.deepEqual(audit.exportData.records, activity);
+    assert.equal((await adapter.handleMessage({ command: "DELETE_ACTIVITY" })).ok, true);
+    assert.deepEqual(browser.storage.local.data.gate2Activity ?? [], []);
+  });
+}
