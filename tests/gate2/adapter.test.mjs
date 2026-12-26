@@ -376,6 +376,7 @@ test("emergency disable detaches before a pending settings write", async () => {
   await adapter.start();
   const disabling = adapter.handleMessage({ command: "TOGGLE_DISABLED" });
   await settingsEntered;
+  browser.tabs.onUpdated.emitSync(1, {}, browser.tabs.rows[0]);
   assert.equal(adapter.isRequestObserverAttached(), false);
   assert.deepEqual(browser.webRequest.onBeforeRequest.emitSync(syntheticRequest()), []);
   releaseSettings();
@@ -403,6 +404,7 @@ test("enrollment removal detaches before a pending settings write", async () => 
   await adapter.start();
   const removing = adapter.handleMessage({ command: "REMOVE_ENROLLMENT" });
   await settingsEntered;
+  browser.tabs.onUpdated.emitSync(1, {}, browser.tabs.rows[0]);
   assert.equal(adapter.isRequestObserverAttached(), false);
   assert.deepEqual(browser.webRequest.onBeforeRequest.emitSync(syntheticRequest()), []);
   releaseSettings();
@@ -412,6 +414,44 @@ test("enrollment removal detaches before a pending settings write", async () => 
   assert.equal(adapter.getState().networkAction, "ALLOW");
   assert.deepEqual(browser.storage.local.data.gate2Activity ?? [], []);
 });
+
+for (const transition of ["assessment navigation", "permission revocation"]) {
+  test(`${transition} discards pending activity before any queued audit read`, async () => {
+    const browser = makeFakeBrowser();
+    const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW });
+    await adapter.start();
+    const local = browser.storage.local;
+    const set = local.set.bind(local);
+    let release, entered;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const writing = new Promise((resolve) => { entered = resolve; });
+    local.set = async (values) => {
+      entered();
+      await gate;
+      return set(values);
+    };
+    browser.webRequest.onBeforeRequest.emitSync(syntheticRequest());
+    await writing;
+    if (transition === "assessment navigation") {
+      const tab = browser.tabs.rows[0];
+      tab.url = "https://canvas.test.invalid/quizzes/synthetic";
+      browser.tabs.onUpdated.emitSync(1, { url: tab.url }, tab);
+    } else {
+      browser.permissions.origins = [];
+      browser.permissions.onRemoved.emitSync();
+    }
+    assert.equal(adapter.isRequestObserverAttached(), false);
+    const audit = adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+    release();
+    const reply = await audit;
+    assert.deepEqual(reply.exportData.records, []);
+    await flushAsyncWork();
+    assert.deepEqual(local.data.gate2Activity ?? [], []);
+    assert.equal(adapter.getState().state, transition === "assessment navigation"
+      ? "ASSESSMENT_SAFE" : "NO_PERMISSION");
+    assert.equal(adapter.getState().networkAction, "ALLOW");
+  });
+}
 
 for (const privacyAction of [
   { name: "emergency disable", command: "TOGGLE_DISABLED", finalState: "DISABLED" },
