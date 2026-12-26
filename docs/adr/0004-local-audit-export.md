@@ -24,7 +24,8 @@ The implementation:
 
 - generates and displays the exact complete JSON strictly on an explicit user button click in the extension popup;
 - keeps saving disabled until that payload is visible and requires a separate user confirmation to save the reviewed bytes;
-- constructs a browser-native `Blob` and temporary object URL (`URL.createObjectURL`), triggering download via a standard anchor element with a `download` attribute, and immediately revokes the object URL (`URL.revokeObjectURL`);
+- constructs a browser-native `Blob` and temporary object URL (`URL.createObjectURL`), triggering download via a standard anchor element with a `download` attribute, and schedules object URL revocation after the click returns (`URL.revokeObjectURL`);
+- expires a preview after one save attempt, compares it with a fresh export before requesting a download, and discards delayed responses when a newer preview or privacy action intervenes
 - requests **zero new extension permissions** (the `downloads` capability is prohibited and remains denied in both manifests);
 - includes only already-minimized categorical records that adhere to the closed metadata record schema;
 - includes non-sensitive status (`lifecycleState`, `reasonCode`, `networkAction: "ALLOW"`, and `blockingRuleCount: 0`);

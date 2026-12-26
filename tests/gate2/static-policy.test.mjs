@@ -76,6 +76,7 @@ test("accessible visible state UI is keyboard reachable and truthful without col
     "Exact JSON that will be saved",
     "Save reviewed audit JSON",
     "Grant access to this Canvas origin",
+    "Residual exact permissions:",
     "Active optional blocking rules:",
     "No optional blocking rule is installed in this preview.",
     "Audit export first shows the exact JSON for review",
@@ -86,6 +87,8 @@ test("accessible visible state UI is keyboard reachable and truthful without col
   assert.ok(css.includes(":focus-visible"));
   assert.ok(css.includes("outline:"));
   assert.ok(script.includes("textContent"));
+  assert.ok(script.includes("RECONCILE_PERMISSIONS"));
+  assert.ok(script.includes("residualPermissionCount"));
   assert.ok(script.includes("new Blob("));
   assert.ok(script.includes("URL.createObjectURL("));
   assert.ok(script.includes("URL.revokeObjectURL("));

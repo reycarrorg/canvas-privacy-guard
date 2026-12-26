@@ -2,13 +2,32 @@
 
 Canvas Privacy Guard is a public, research-first project for understanding and reducing nonessential telemetry in Canvas LMS without falsifying assessment records, bypassing authentication, or interfering with answer saving and submission.
 
+## Development checkpoint — 2026-12-24
+
+Observation-only research preview. Latest local synthetic report: 51 tests and policy checks passed. Isolated real-browser frame discovery and lifecycle remain unverified; no live institution testing or production traffic enforcement.
+
+- [Current development record and complete open issue/PR inventory](docs/DEVELOPMENT_CHECKPOINT_2026-12-24.md)
+- [Issues (2 open at checkpoint)](https://github.com/reycarrorg/canvas-privacy-guard/issues)
+- [Pull requests (1 open at checkpoint)](https://github.com/reycarrorg/canvas-privacy-guard/pulls)
+
+### Remaining acceptance work
+
+- [#7: Document evidence boundaries and preview readiness](https://github.com/reycarrorg/canvas-privacy-guard/issues/7)
+- [#6: Verify observation-only extension in isolated browser fixtures](https://github.com/reycarrorg/canvas-privacy-guard/issues/6)
+
+### Pull request review
+
+1 open pull request (including 0 drafts). Review individually against the current development checkpoint; open does not mean approved or merged.
+
+Project goals prioritize local processing, privacy, transparent source, performance and practical quality-of-life improvements where applicable. Installation and usage instructions below describe the repository's verified or documented baseline; local work and pending reviews are not a consumer-ready release. Existing licenses and third-party notices continue to apply.
+
 ## Project status
 
 **Gate 2 authenticated-origin preview review — synthetic runtime evidence plus real-origin source support; no browser installation, production privacy enforcement, or release has been authorized.**
 
 Research Gate 0 selected a cross-browser WebExtension architecture, and accepted Gate 1 provides the threat model and deterministic behavior/privacy contracts. Gate 2 adds an observation-only source prototype, thin Firefox and Chromium Manifest V3 adapters, a visible local UI, and a dependency-free synthetic runtime harness. The September 13 authenticated-origin revision lets the user grant one exact `*.instructure.com` origin from its active tab. Every event and lifecycle state remains `ALLOW`; real traffic-altering behavior remains blocked by the separate authorization boundary in ADR 0002.
 
-The manifest declares `https://*.instructure.com/*` only as an optional permission. Opening the extension on an institution's hosted Canvas tab allows the browser to grant only that exact origin. The extension does not read page content, answers, grades, cookies, headers, or request bodies, and suspected or unknown assessment routes suspend observation. The active optional-blocking rule set is visibly **zero** until a separately hosted endpoint passes the rule-specific evidence gate.
+The manifest declares `https://*.instructure.com/*` only as an optional permission. Opening the extension on an institution's hosted Canvas tab allows the browser to grant only that exact origin; switching origins commits and reads back the new enrollment before revoking the prior exact grant, and residual grants are surfaced rather than hidden. The extension does not read page content, answers, grades, cookies, headers, or request bodies, and suspected or unknown assessment routes suspend observation without adding an activity row. The active optional-blocking rule set is visibly **zero** until a separately hosted endpoint passes the rule-specific evidence gate.
 
 ## Intended outcome
 

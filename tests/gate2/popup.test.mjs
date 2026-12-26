@@ -551,3 +551,64 @@ test("T-POPUP-07 retention alarm expiry changes audit payload and requires fresh
     s.restore();
   }
 });
+
+for (const button of ["export-audit", "save-audit"]) {
+  test(`a delayed ${button} response cannot override deletion`, async () => {
+    const s = await makeScenario();
+    try {
+      if (button === "save-audit") await s.fire("export-audit");
+      let deliver;
+      const gate = new Promise((resolve) => { deliver = resolve; });
+      const original = delegate.current;
+      delegate.current = async (message) => {
+        const reply = await original(message);
+        if (message.command === "GET_AUDIT_EXPORT") await gate;
+        return reply;
+      };
+      const delayed = s.fire(button);
+      await flushAsyncWork();
+      await s.fire("delete-activity");
+      const confirmation = s.actionResult();
+      deliver();
+      await delayed;
+      assert.equal(s.actionResult(), confirmation);
+      assert.equal(s.previewHidden(), true);
+      assert.equal(s.saveDisabled(), true);
+      assert.equal(s.previewJson(), "");
+      assert.equal(s.blobLog.length, 0);
+      assert.equal(s.doc._anchors.length, 0);
+    } finally {
+      s.restore();
+    }
+  });
+}
+
+test("only the latest overlapping preview can supply reviewed bytes", async () => {
+  const s = await makeScenario();
+  try {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const original = delegate.current;
+    delegate.current = async (message) => {
+      delegate.current = original;
+      const response = await original(message);
+      await gate;
+      return response;
+    };
+    const early = s.fire("export-audit");
+    await flushAsyncWork();
+    s.setNow(FIXED_NOW + 15 * 60 * 1000);
+    await s.fire("export-audit");
+    const latest = s.previewJson();
+    assert.equal(JSON.parse(latest).generatedAtBucket, "2026-01-01T12:15:00Z");
+    release();
+    await early;
+    assert.equal(s.previewJson(), latest);
+    await s.fire("save-audit");
+    await s.flushTimers();
+    assert.equal(s.blobLog.length, 1);
+    assert.equal(await s.blobLog[0].text(), latest);
+  } finally {
+    s.restore();
+  }
+});
