@@ -2,11 +2,11 @@
 
 Canvas Privacy Guard is a public, research-first project for understanding and reducing nonessential telemetry in Canvas LMS without falsifying assessment records, bypassing authentication, or interfering with answer saving and submission.
 
-## Development checkpoint — 2026-12-25
+## Development checkpoint
 
-**Observation-only research preview.** The exact open [PR #5](https://github.com/reycarrorg/canvas-privacy-guard/pull/5) was independently checked with 51 synthetic tests, 24 in-memory flows, and Markdown, contract and policy validation. Traffic remained ALLOW-only; no real institution, school account, or graded assessment was used.
+**Observation-only research preview.** Every traffic decision remains `ALLOW`. The [local audit export](https://github.com/reycarrorg/canvas-privacy-guard/pull/5) at `42b1b4f` passed 63 synthetic tests. An isolated combination with the [lifecycle fixes](https://github.com/reycarrorg/canvas-privacy-guard/pull/10) at `c8805c0` passed 79 tests and 24 in-memory flows.
 
-The separate [draft PR #8](https://github.com/reycarrorg/canvas-privacy-guard/pull/8) documents evidence boundaries and the distinction between source checks and interactive browser acceptance. Neither proposal is a merged or released implementation.
+The [evidence note](https://github.com/reycarrorg/canvas-privacy-guard/pull/8) distinguishes the review candidates from the default branch. A disposable Chromium fixture exercised the popup with simulated permission and request events. Actual browser event delivery remains unverified.
 
 - [December 24 development record](docs/DEVELOPMENT_CHECKPOINT_2026-12-24.md)
 - [#6 — isolated browser fixtures and observation boundaries](https://github.com/reycarrorg/canvas-privacy-guard/issues/6)
