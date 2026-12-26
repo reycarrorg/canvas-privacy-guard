@@ -93,6 +93,10 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
   let started = false;
   let reconstructionVersion = 0;
   let observationGeneration = 0;
+  let tabRevision = 0;
+  // A tab snapshot has no frame information. Keep delivered pauses in memory
+  // across permission refreshes for the lifetime of the affected tab.
+  const pausedTabs = new Map();
   let activityQueue = Promise.resolve();
   let committedActivity = [];
   let residualPermissionCount = 0;
@@ -139,6 +143,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       enterFault("ADAPTER_ERROR");
       return;
     }
+    pausedTabs.set(key, assessment);
     const baseline = structuredClone(committedActivity);
     observationGeneration += 1;
     detachRequestObserver();
@@ -220,8 +225,9 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       }))].sort();
   }
 
-  async function inspectPermissions(storedOrigin, reconcilePermissions) {
+  async function inspectPermissions(storedOrigin, reconcilePermissions, version) {
     let permissions = await callApi(browserApi.permissions, "getAll");
+    if (version !== reconstructionVersion) return null;
     let permissionOrigins = Array.isArray(permissions?.origins) ? permissions.origins : [];
     let residualPatterns = residualHostedCanvasPatterns(permissionOrigins, storedOrigin);
     residualPermissionCount = residualPatterns.length;
@@ -230,6 +236,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
         origins: residualPatterns,
       });
       permissions = await callApi(browserApi.permissions, "getAll");
+      if (version !== reconstructionVersion) return null;
       permissionOrigins = Array.isArray(permissions?.origins) ? permissions.origins : [];
       residualPatterns = residualHostedCanvasPatterns(permissionOrigins, storedOrigin);
       residualPermissionCount = residualPatterns.length;
@@ -319,24 +326,37 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     dispatch({ kind, nowMonotonic: monotonic() });
     try {
       const rules = await readProspectiveRules();
+      if (version !== reconstructionVersion) return coreState;
       const ruleStateEmpty = Array.isArray(rules) && rules.length === 0;
       const settings = await readSettings();
-      enrolledOrigins = settings.enrolledOrigins;
+      if (version !== reconstructionVersion) return coreState;
       await activityQueue;
+      if (version !== reconstructionVersion) return coreState;
       await readActivity();
-      const storedOrigin = enrolledOrigins[0] || null;
-      const { permissionOrigins, residualPatterns } = await inspectPermissions(
-        storedOrigin,
+      if (version !== reconstructionVersion) return coreState;
+      const permissions = await inspectPermissions(
+        settings.enrolledOrigins[0] || null,
         reconcilePermissions,
+        version,
       );
+      if (!permissions || version !== reconstructionVersion) return coreState;
+      const { permissionOrigins, residualPatterns } = permissions;
+      enrolledOrigins = settings.enrolledOrigins;
       const enrollmentValid = enrolledOrigins.length === 1 && isSupportedCanvasOrigin(enrolledOrigins[0]);
       const permissionValid = enrollmentValid && hasExactPermission(enrolledOrigins[0], permissionOrigins);
       const permissionsConsistent = residualPatterns.length === 0;
-      const tabs = await callApi(browserApi.tabs, "query", {});
-      const surfaces = (Array.isArray(tabs) ? tabs : [])
-        .map((tab) => surfaceFromTab(tab, enrolledOrigins, monotonic()))
-        .filter(Boolean);
-      if (version !== reconstructionVersion) return coreState;
+      // onUpdated/onRemoved may arrive while query() still holds an older
+      // snapshot. Never attach from that snapshot or spin on a busy browser.
+      let tabs;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const revision = tabRevision;
+        tabs = await callApi(browserApi.tabs, "query", {});
+        if (version !== reconstructionVersion) return coreState;
+        if (revision === tabRevision) break;
+        if (attempt === 2) throw new Error("UNSTABLE_TAB_SNAPSHOT");
+      }
+      if (!Array.isArray(tabs)) throw new Error("INVALID_TAB_SNAPSHOT");
+      const surfaces = tabs.map(currentSurface).filter(Boolean);
       dispatch({
         kind: "TAB_SNAPSHOT",
         disabled: settings.disabled,
@@ -359,10 +379,19 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     }
   }
 
+  function currentSurface(tab) {
+    const surface = surfaceFromTab(tab, enrolledOrigins, monotonic());
+    if (surface && pausedTabs.has(surface.key)) {
+      surface.assessment = pausedTabs.get(surface.key);
+    }
+    return surface;
+  }
+
   async function handleTabChanged(tabId, tab) {
     try {
       if (!Number.isInteger(tabId) || tab?.id !== tabId) throw new Error("INVALID_TAB_EVENT");
-      const surface = surfaceFromTab(tab, enrolledOrigins, monotonic());
+      tabRevision += 1;
+      const surface = currentSurface(tab);
       const key = `tab:${String(tabId)}`;
       if (surface) {
         const prior = coreState.surfaces[key];
@@ -490,6 +519,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       } else if (message.command === "DELETE_ACTIVITY") {
         if (!(await deleteActivity())) return { ok: false, code: "DELETE_READBACK_FAILED" };
       } else if (message.command === "ENROLL_ORIGIN") {
+        if (!isSupportedCanvasOrigin(message.origin)) throw new Error("UNSUPPORTED_CANVAS_ORIGIN");
         await setEnrolledOrigin(message.origin);
       } else if (message.command === "REMOVE_ENROLLMENT") {
         await setEnrolledOrigin(null);
@@ -536,6 +566,9 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       }));
     if (browserApi.runtime.onSuspend) {
       browserApi.runtime.onSuspend.addListener(() => {
+        reconstructionVersion += 1;
+        observationGeneration += 1;
+        pausedTabs.clear();
         detachRequestObserver();
         dispatch({ kind: "SUSPEND", nowMonotonic: monotonic() });
       });
@@ -548,10 +581,15 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     });
     browserApi.tabs.onUpdated.addListener((tabId, _changeInfo, tab) => void handleTabChanged(tabId, tab));
     browserApi.tabs.onRemoved.addListener((tabId) => {
+      tabRevision += 1;
       const key = `tab:${String(tabId)}`;
+      pausedTabs.delete(key);
       if (coreState.surfaces[key]) dispatch({ kind: "TAB_REMOVED", key, nowMonotonic: monotonic() });
     });
-    browserApi.tabs.onReplaced.addListener(() => void reconstruct("WAKE"));
+    browserApi.tabs.onReplaced.addListener((_addedTabId, removedTabId) => {
+      pausedTabs.delete(`tab:${String(removedTabId)}`);
+      void reconstruct("WAKE");
+    });
     browserApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       void handleMessage(message).then(sendResponse);
       return true;
