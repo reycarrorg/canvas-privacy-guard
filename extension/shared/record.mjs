@@ -69,6 +69,7 @@ export function isValidRecord(record) {
     STATES.includes(record.lifecycleState) &&
     record.networkAction === NETWORK_ACTION &&
     ["COUNT_ONLY", "REDACTED_RECORD", "SKIP"].includes(record.observationAction) &&
+    typeof record.reasonCode === "string" &&
     /^[A-Z][A-Z0-9_]{2,63}$/.test(record.reasonCode) &&
     record.classifierRevision === CLASSIFIER_REVISION &&
     /^\d{4}-\d{2}-\d{2}T\d{2}:(?:00|15|30|45):00Z$/.test(record.retentionExpiresAtBucket) &&

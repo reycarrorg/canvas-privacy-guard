@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createObservationAdapter } from "../../extension/shared/browser-adapter.mjs";
+import { isValidAuditExport, serializeAuditExport } from "../../extension/shared/audit-export.mjs";
 import { minimizeRawRequest } from "../../extension/shared/request-redactor.mjs";
 import { makeFakeBrowser, flushAsyncWork } from "./fake-browser.mjs";
 
@@ -32,6 +33,58 @@ test("T-ADAPTER-01 real adapter path reconstructs exact synthetic permissions", 
   await adapter.reconstruct("WAKE");
   assert.equal(adapter.getState().state, "NO_PERMISSION");
   assert.equal(adapter.isRequestObserverAttached(), false);
+});
+
+test("Firefox background accepts GET_VIEW before startup settles without tabs.onReplaced", async () => {
+  const browser = makeFakeBrowser();
+  delete browser.tabs.onReplaced;
+  const originalGet = browser.storage.local.get.bind(browser.storage.local);
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  let firstSettings = true;
+  browser.storage.local.get = async (key) => {
+    if (key === "gate2Settings" && firstSettings) {
+      firstSettings = false;
+      await pending;
+    }
+    return originalGet(key);
+  };
+  const priorBrowser = globalThis.browser;
+  globalThis.browser = browser;
+  try {
+    await import("../../extension/background/firefox.mjs");
+    const [listener] = browser.runtime.onMessage.listeners;
+    assert.equal(typeof listener, "function");
+    const response = await new Promise((resolve) => {
+      assert.equal(listener({ command: "GET_VIEW" }, {}, resolve), true);
+    });
+    assert.equal(response.ok, true);
+    assert.equal(response.view.state, "INITIALIZING_ALLOW");
+    assert.equal(response.view.blockingRuleCount, 0);
+    assert.match(response.view.trafficStatement, /always allowed/);
+    assert.equal(browser.webRequest.onBeforeRequest.listeners.size, 0);
+    release();
+    await flushAsyncWork();
+    assert.equal(browser.webRequest.onBeforeRequest.listeners.size, 1);
+  } finally {
+    release();
+    globalThis.browser = priorBrowser;
+  }
+});
+
+test("Chromium tab replacement still reconstructs the current tab", async () => {
+  const browser = makeFakeBrowser();
+  const adapter = createObservationAdapter(browser, "chromium");
+  await adapter.start();
+  assert.ok(adapter.getState().surfaces["tab:1"]);
+  assert.equal(browser.tabs.onReplaced.listeners.size, 1);
+  browser.tabs.rows[0].id = 2;
+  browser.tabs.onReplaced.emitSync(2, 1);
+  await flushAsyncWork();
+  const { surfaces, networkAction } = adapter.getState();
+  assert.equal(surfaces["tab:1"], undefined);
+  assert.ok(surfaces["tab:2"]);
+  assert.equal(networkAction, "ALLOW");
 });
 
 test("T-AUTH-01 one exact authenticated Canvas cloud origin can be enrolled", async () => {
@@ -375,6 +428,7 @@ test("emergency disable detaches before a pending settings write", async () => {
   await adapter.start();
   const disabling = adapter.handleMessage({ command: "TOGGLE_DISABLED" });
   await settingsEntered;
+  browser.tabs.onUpdated.emitSync(1, {}, browser.tabs.rows[0]);
   assert.equal(adapter.isRequestObserverAttached(), false);
   assert.deepEqual(browser.webRequest.onBeforeRequest.emitSync(syntheticRequest()), []);
   releaseSettings();
@@ -402,6 +456,7 @@ test("enrollment removal detaches before a pending settings write", async () => 
   await adapter.start();
   const removing = adapter.handleMessage({ command: "REMOVE_ENROLLMENT" });
   await settingsEntered;
+  browser.tabs.onUpdated.emitSync(1, {}, browser.tabs.rows[0]);
   assert.equal(adapter.isRequestObserverAttached(), false);
   assert.deepEqual(browser.webRequest.onBeforeRequest.emitSync(syntheticRequest()), []);
   releaseSettings();
@@ -411,6 +466,44 @@ test("enrollment removal detaches before a pending settings write", async () => 
   assert.equal(adapter.getState().networkAction, "ALLOW");
   assert.deepEqual(browser.storage.local.data.gate2Activity ?? [], []);
 });
+
+for (const transition of ["assessment navigation", "permission revocation"]) {
+  test(`${transition} discards pending activity before any queued audit read`, async () => {
+    const browser = makeFakeBrowser();
+    const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW });
+    await adapter.start();
+    const local = browser.storage.local;
+    const set = local.set.bind(local);
+    let release, entered;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const writing = new Promise((resolve) => { entered = resolve; });
+    local.set = async (values) => {
+      entered();
+      await gate;
+      return set(values);
+    };
+    browser.webRequest.onBeforeRequest.emitSync(syntheticRequest());
+    await writing;
+    if (transition === "assessment navigation") {
+      const tab = browser.tabs.rows[0];
+      tab.url = "https://canvas.test.invalid/quizzes/synthetic";
+      browser.tabs.onUpdated.emitSync(1, { url: tab.url }, tab);
+    } else {
+      browser.permissions.origins = [];
+      browser.permissions.onRemoved.emitSync();
+    }
+    assert.equal(adapter.isRequestObserverAttached(), false);
+    const audit = adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+    release();
+    const reply = await audit;
+    assert.deepEqual(reply.exportData.records, []);
+    await flushAsyncWork();
+    assert.deepEqual(local.data.gate2Activity ?? [], []);
+    assert.equal(adapter.getState().state, transition === "assessment navigation"
+      ? "ASSESSMENT_SAFE" : "NO_PERMISSION");
+    assert.equal(adapter.getState().networkAction, "ALLOW");
+  });
+}
 
 for (const privacyAction of [
   { name: "emergency disable", command: "TOGGLE_DISABLED", finalState: "DISABLED" },
@@ -549,4 +642,128 @@ test("T-FAULT-01 T-FAULT-02 adapter and prospective-rule exceptions fail to UNCE
   await failure.start();
   assert.equal(failure.getState().state, "UNCERTAIN_ALLOW");
   assert.equal(failure.getState().networkAction, "ALLOW");
+});
+
+test("T-ADAPTER-03 GET_AUDIT_EXPORT returns valid audit export without sensitive fields or enrolled origins", async () => {
+  const canvasOrigin = "https://example-university.instructure.com";
+  const browser = makeFakeBrowser({
+    settings: { schemaVersion: 1, disabled: false, enrolledOrigins: [canvasOrigin] },
+    permissions: [`${canvasOrigin}/*`, "https://optional.test.invalid/*"],
+    tabs: [{
+      id: 7,
+      windowId: 1,
+      incognito: false,
+      url: `${canvasOrigin}/courses/123`,
+    }],
+  });
+  const adapter = createObservationAdapter(browser, "synthetic", {
+    now: () => FIXED_NOW,
+    monotonic: () => 100,
+  });
+  await adapter.start();
+
+  browser.webRequest.onBeforeRequest.emitSync({
+    url: `${canvasOrigin}/courses/123/module.css`,
+    initiator: `${canvasOrigin}/courses/123`,
+    method: "GET",
+    type: "stylesheet",
+    tabId: 7,
+    parentFrameId: -1,
+    incognito: false,
+  });
+  await flushAsyncWork();
+
+  const response = await adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+  assert.equal(response.ok, true);
+  assert.equal(isValidAuditExport(response.exportData), true);
+  assert.equal(response.exportData.schemaVersion, 1);
+  assert.equal(response.exportData.exportFormat, "canvas-privacy-guard-audit-export");
+  assert.equal(response.exportData.networkAction, "ALLOW");
+  assert.equal(response.exportData.blockingRuleCount, 0);
+  assert.equal(response.exportData.recordCount, 1);
+  assert.equal(response.exportData.records.length, 1);
+
+  // Verify that the record is categorical and contains no raw URLs or identifiers
+  const record = response.exportData.records[0];
+  assert.equal(record.destinationClass, "enrolled_canvas_origin");
+  assert.equal(record.pathClass, "static_asset");
+  assert.equal(record.resourceType, "stylesheet");
+  assert.equal(record.networkAction, "ALLOW");
+
+  // Serialization must never leak the enrolled origin string or forbidden tokens
+  const serialized = serializeAuditExport(response.exportData);
+  assert.equal(serialized.includes("example-university.instructure.com"), false);
+  assert.equal(serialized.includes("enrolledOrigin"), false);
+  assert.equal(serialized.includes("module.css"), false);
+  assert.equal(serialized.includes("tabId"), false);
+
+  // Test browser-native Blob and object URL creation and revocation
+  const blob = new Blob([serialized], { type: "application/json" });
+  assert.equal(blob.type, "application/json");
+  const objUrl = URL.createObjectURL(blob);
+  assert.equal(typeof objUrl, "string");
+  URL.revokeObjectURL(objUrl);
+});
+
+test("T-ADAPTER-04 DELETE_ACTIVITY empties audit export records while preserving state", async () => {
+  const browser = makeFakeBrowser();
+  const adapter = createObservationAdapter(browser, "synthetic", {
+    now: () => FIXED_NOW,
+    monotonic: () => 100,
+  });
+  await adapter.start();
+
+  browser.webRequest.onBeforeRequest.emitSync({
+    url: "https://canvas.test.invalid/courses/synthetic/file.css",
+    initiator: "https://canvas.test.invalid/courses/synthetic",
+    method: "GET",
+    type: "stylesheet",
+    tabId: 1,
+    parentFrameId: -1,
+    incognito: false,
+  });
+  await flushAsyncWork();
+
+  const preDelete = await adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+  assert.equal(preDelete.ok, true);
+  assert.equal(preDelete.exportData.recordCount, 1);
+
+  const deleteResponse = await adapter.handleMessage({ command: "DELETE_ACTIVITY" });
+  assert.equal(deleteResponse.ok, true);
+
+  const postDelete = await adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+  assert.equal(postDelete.ok, true);
+  assert.equal(isValidAuditExport(postDelete.exportData), true);
+  assert.equal(postDelete.exportData.recordCount, 0);
+  assert.deepEqual(postDelete.exportData.records, []);
+  assert.equal(postDelete.exportData.networkAction, "ALLOW");
+  assert.equal(postDelete.exportData.blockingRuleCount, 0);
+});
+
+test("a delayed export read cannot restore cleared activity on a later disable", async () => {
+  const browser = makeFakeBrowser();
+  const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW });
+  await adapter.start();
+  browser.webRequest.onBeforeRequest.emitSync(syntheticRequest());
+  await flushAsyncWork();
+  assert.equal(browser.storage.local.data.gate2Activity.length, 1);
+  const local = browser.storage.local;
+  const original = local.get.bind(local);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  local.get = async (key) => {
+    local.get = original;
+    const snapshot = await original(key);
+    await gate;
+    return snapshot;
+  };
+  const read = adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+  await flushAsyncWork();
+  const clear = adapter.handleMessage({ command: "DELETE_ACTIVITY" });
+  await flushAsyncWork();
+  release();
+  assert.deepEqual(await read, { ok: false, code: "AUDIT_STATE_CHANGED" });
+  assert.equal((await clear).ok, true);
+  await adapter.handleMessage({ command: "TOGGLE_DISABLED" });
+  assert.deepEqual(local.data.gate2Activity ?? [], []);
 });

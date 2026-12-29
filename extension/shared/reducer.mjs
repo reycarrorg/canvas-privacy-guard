@@ -242,7 +242,8 @@ export function reduceLifecycle(current, event) {
     case "DELETE_ACTIVITY":
       return deriveState({
         ...state,
-        inconsistent: event.readbackEmpty !== true,
+        // An empty activity store proves nothing about outstanding permission faults.
+        inconsistent: state.inconsistent || event.readbackEmpty !== true,
         lastReasonCode: event.readbackEmpty === true ? state.lastReasonCode : "DELETE_READBACK_FAILED",
       }, nowMonotonic);
     case "ADAPTER_ERROR":
