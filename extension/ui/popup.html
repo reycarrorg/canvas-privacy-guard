@@ -32,9 +32,10 @@
           <button id="toggle-disabled" type="button">Emergency disable observation</button>
           <button id="delete-activity" type="button">Delete local activity</button>
           <button id="export-audit" type="button">Preview local audit export</button>
-          <button id="enroll-origin" type="button">Grant access to this Canvas origin</button>
+          <button id="enroll-origin" type="button" aria-describedby="enrollment-target" disabled>Grant access to this Canvas origin</button>
           <button id="remove-origin" type="button">Remove Canvas-origin access</button>
         </div>
+        <p id="enrollment-target" aria-live="polite">Checking the active Canvas tab…</p>
         <p id="action-result" role="status" aria-live="polite"></p>
         <section id="audit-preview" aria-labelledby="audit-preview-title" hidden>
           <h3 id="audit-preview-title">Exact JSON that will be saved</h3>

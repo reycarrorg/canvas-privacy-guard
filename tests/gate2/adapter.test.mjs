@@ -35,6 +35,58 @@ test("T-ADAPTER-01 real adapter path reconstructs exact synthetic permissions", 
   assert.equal(adapter.isRequestObserverAttached(), false);
 });
 
+test("Firefox background accepts GET_VIEW before startup settles without tabs.onReplaced", async () => {
+  const browser = makeFakeBrowser();
+  delete browser.tabs.onReplaced;
+  const originalGet = browser.storage.local.get.bind(browser.storage.local);
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  let firstSettings = true;
+  browser.storage.local.get = async (key) => {
+    if (key === "gate2Settings" && firstSettings) {
+      firstSettings = false;
+      await pending;
+    }
+    return originalGet(key);
+  };
+  const priorBrowser = globalThis.browser;
+  globalThis.browser = browser;
+  try {
+    await import("../../extension/background/firefox.mjs");
+    const [listener] = browser.runtime.onMessage.listeners;
+    assert.equal(typeof listener, "function");
+    const response = await new Promise((resolve) => {
+      assert.equal(listener({ command: "GET_VIEW" }, {}, resolve), true);
+    });
+    assert.equal(response.ok, true);
+    assert.equal(response.view.state, "INITIALIZING_ALLOW");
+    assert.equal(response.view.blockingRuleCount, 0);
+    assert.match(response.view.trafficStatement, /always allowed/);
+    assert.equal(browser.webRequest.onBeforeRequest.listeners.size, 0);
+    release();
+    await flushAsyncWork();
+    assert.equal(browser.webRequest.onBeforeRequest.listeners.size, 1);
+  } finally {
+    release();
+    globalThis.browser = priorBrowser;
+  }
+});
+
+test("Chromium tab replacement still reconstructs the current tab", async () => {
+  const browser = makeFakeBrowser();
+  const adapter = createObservationAdapter(browser, "chromium");
+  await adapter.start();
+  assert.ok(adapter.getState().surfaces["tab:1"]);
+  assert.equal(browser.tabs.onReplaced.listeners.size, 1);
+  browser.tabs.rows[0].id = 2;
+  browser.tabs.onReplaced.emitSync(2, 1);
+  await flushAsyncWork();
+  const { surfaces, networkAction } = adapter.getState();
+  assert.equal(surfaces["tab:1"], undefined);
+  assert.ok(surfaces["tab:2"]);
+  assert.equal(networkAction, "ALLOW");
+});
+
 test("T-AUTH-01 one exact authenticated Canvas cloud origin can be enrolled", async () => {
   const canvasOrigin = "https://example-university.instructure.com";
   const browser = makeFakeBrowser({

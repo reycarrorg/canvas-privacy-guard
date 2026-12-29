@@ -284,3 +284,177 @@ for (const [command, expected] of [
     assert.deepEqual(browser.storage.local.data.gate2Activity ?? [], []);
   });
 }
+
+function gate() {
+  let entered;
+  let release;
+  const reached = new Promise((resolve) => { entered = resolve; });
+  const wait = new Promise((resolve) => { release = resolve; });
+  return { entered, reached, wait, release };
+}
+
+async function timedActivity({ twoRows = false, readProspectiveRules } = {}) {
+  let currentTime = Date.parse("2026-01-01T12:07:39Z");
+  const browser = makeFakeBrowser();
+  const adapter = createObservationAdapter(browser, "synthetic", {
+    now: () => currentTime, monotonic: () => 100, readProspectiveRules,
+  });
+  await adapter.start();
+  const capture = async () => {
+    browser.webRequest.onBeforeRequest.emitSync({
+      url: "https://optional.test.invalid/collect", initiator: CANVAS,
+      method: "POST", type: "beacon", tabId: 1, parentFrameId: -1,
+    });
+    await flushAsyncWork();
+  };
+  await capture();
+  if (twoRows) {
+    currentTime += 15 * 60 * 1000;
+    await capture();
+  }
+  const rows = structuredClone(browser.storage.local.data.gate2Activity);
+  assert.equal(rows.length, twoRows ? 2 : 1);
+  const deadline = Date.parse(rows[0].retentionExpiresAtBucket);
+  assert.deepEqual(browser.alarms.rows["gate2-retention"], { when: deadline });
+  return { browser, adapter, rows, deadline, setTime: (value) => { currentTime = value; } };
+}
+
+for (const twoRows of [false, true]) {
+  test(`competing settings transactions cannot resurrect an expired baseline (${twoRows ? "mixed rows" : "sole row"})`, async () => {
+    const rules = gate();
+    let holdRules = false;
+    const f = await timedActivity({ twoRows, readProspectiveRules: async () => {
+      if (holdRules) {
+        holdRules = false;
+        rules.entered();
+        await rules.wait;
+      }
+      return [];
+    } });
+    holdRules = true;
+    const settings = gate();
+    const local = f.browser.storage.local;
+    const set = local.set.bind(local);
+    local.set = async (values) => {
+      if (values.gate2Settings?.disabled === true) {
+        local.set = set;
+        settings.entered();
+        await settings.wait;
+      }
+      return set(values);
+    };
+
+    const disabled = f.adapter.handleMessage({ command: "TOGGLE_DISABLED" });
+    await settings.reached;
+    const enrollment = f.adapter.handleMessage({ command: "REMOVE_ENROLLMENT" });
+    f.setTime(f.deadline);
+    f.browser.alarms.onAlarm.emitSync({ name: "gate2-retention" });
+    await flushAsyncWork();
+
+    const expected = f.rows.slice(1);
+    const alarm = expected.length
+      ? { when: Date.parse(expected[0].retentionExpiresAtBucket) }
+      : undefined;
+    try {
+      assert.deepEqual(local.data.gate2Activity ?? [], expected);
+      assert.deepEqual(f.browser.alarms.rows["gate2-retention"], alarm);
+      settings.release();
+      await rules.reached;
+      // No final GET_VIEW or reconstruction has yet had a chance to repair data.
+      assert.deepEqual(local.data.gate2Activity ?? [], expected);
+      assert.deepEqual(f.browser.alarms.rows["gate2-retention"], alarm);
+    } finally {
+      settings.release();
+      rules.release();
+      await Promise.all([disabled, enrollment]);
+    }
+    assert.deepEqual(local.data.gate2Activity ?? [], expected);
+    assert.deepEqual(f.browser.alarms.rows["gate2-retention"], alarm);
+    const audit = await f.adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+    assert.deepEqual(audit.exportData.records, expected);
+    assert.equal(f.adapter.getState().networkAction, "ALLOW");
+  });
+}
+
+test("a retained row expiring during the rollback write is pruned before the settings action continues", async () => {
+  const rules = gate();
+  let holdRules = false;
+  const f = await timedActivity({ readProspectiveRules: async () => {
+    if (holdRules) {
+      holdRules = false;
+      rules.entered();
+      await rules.wait;
+    }
+    return [];
+  } });
+  const storage = gate();
+  const local = f.browser.storage.local;
+  const set = local.set.bind(local);
+  local.set = async (values) => {
+    if (values.gate2Activity?.length) {
+      local.set = set;
+      storage.entered();
+      await storage.wait;
+    }
+    return set(values);
+  };
+  holdRules = true;
+  const disabling = f.adapter.handleMessage({ command: "TOGGLE_DISABLED" });
+  try {
+    await storage.reached;
+    f.setTime(f.deadline);
+    storage.release();
+    await rules.reached;
+    assert.deepEqual(local.data.gate2Activity ?? [], []);
+    assert.equal(f.browser.alarms.rows["gate2-retention"], undefined);
+  } finally {
+    storage.release();
+    rules.release();
+    await disabling;
+  }
+});
+
+test("a row expiring during alarm creation is pruned before a view is returned", async () => {
+  const f = await timedActivity();
+  const alarm = gate();
+  const original = f.browser.alarms.create;
+  f.browser.alarms.create = async (...args) => {
+    f.browser.alarms.create = original;
+    alarm.entered();
+    await alarm.wait;
+    return original(...args);
+  };
+  const viewing = f.adapter.handleMessage({ command: "GET_VIEW" });
+  try {
+    await alarm.reached;
+    f.setTime(f.deadline);
+  } finally {
+    alarm.release();
+  }
+  const view = await viewing;
+  assert.equal(view.ok, true);
+  assert.deepEqual(view.view.activity, []);
+  assert.deepEqual(f.browser.storage.local.data.gate2Activity ?? [], []);
+  assert.equal(f.browser.alarms.rows["gate2-retention"], undefined);
+});
+
+test("malformed reason codes in preseeded storage are rejected without exporting or rewriting raw data", async () => {
+  const f = await timedActivity();
+  const local = f.browser.storage.local;
+  local.data.gate2Activity[0].reasonCode = ["FORBIDDEN_CANARY_REASON"];
+  const set = local.set.bind(local);
+  const writes = [];
+  local.set = async (values) => {
+    writes.push(structuredClone(values));
+    return set(values);
+  };
+  const view = await f.adapter.handleMessage({ command: "GET_VIEW" });
+  assert.equal(view.ok, false);
+  assert.deepEqual(view.view.activity, []);
+  const audit = await f.adapter.handleMessage({ command: "GET_AUDIT_EXPORT" });
+  assert.equal(audit.ok, false);
+  assert.equal(JSON.stringify([view, audit]).includes("FORBIDDEN_CANARY_REASON"), false);
+  assert.deepEqual(writes, []);
+  assert.equal(f.adapter.isRequestObserverAttached(), false);
+  assert.equal(f.adapter.getState().networkAction, "ALLOW");
+});

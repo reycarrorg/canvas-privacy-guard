@@ -5,6 +5,7 @@ import test from "node:test";
 
 import { createObservationAdapter } from "../../extension/shared/browser-adapter.mjs";
 import {
+  prepareCanvasOriginAccess,
   removeCanvasOriginAccess,
   switchCanvasOriginAccess,
 } from "../../extension/ui/popup.mjs";
@@ -23,7 +24,7 @@ async function enrolledHarness() {
       id: 1,
       windowId: 1,
       incognito: false,
-      url: `${ALPHA}/courses/synthetic`,
+      url: `${BETA}/courses/synthetic`,
     }],
   });
   const adapter = createObservationAdapter(browser, "synthetic", {
@@ -63,7 +64,9 @@ test("popup transaction switches alpha to beta and revokes alpha only after comm
     return originalRemove(details);
   };
 
-  const result = await switchCanvasOriginAccess(BETA, browser, runtimeFor(adapter, calls));
+  const runtime = runtimeFor(adapter, calls);
+  const prepared = await prepareCanvasOriginAccess(browser, runtime);
+  const result = await switchCanvasOriginAccess(prepared, browser, runtime);
 
   assert.equal(result.ok, true);
   assert.equal(result.view.enrolledOrigin, BETA);
@@ -74,22 +77,27 @@ test("popup transaction switches alpha to beta and revokes alpha only after comm
   assert.equal(browser.permissions.origins.includes(OPTIONAL), true);
   assert.ok(calls.indexOf(`request:${BETA}/*`) < calls.indexOf("message:ENROLL_ORIGIN"));
   assert.ok(calls.indexOf("message:ENROLL_ORIGIN") < calls.indexOf(`remove:${ALPHA}/*`));
-  assert.ok(calls.indexOf(`remove:${ALPHA}/*`) < calls.indexOf("message:RECONCILE_PERMISSIONS"));
+  assert.equal(calls.includes("message:RECONCILE_PERMISSIONS"), false);
   assert.equal(adapter.getState().networkAction, "ALLOW");
 });
 
-test("failed enrollment commit restores alpha and removes the beta grant", async () => {
+test("failed enrollment preserves the prior and an existing exact grant without prompting", async () => {
   const { browser, adapter } = await enrolledHarness();
+  browser.permissions.origins.push(`${BETA}/*`);
+  const runtime = runtimeFor(adapter);
+  const prepared = await prepareCanvasOriginAccess(browser, runtime);
   browser.storage.local.failNext = "set";
 
-  const result = await switchCanvasOriginAccess(BETA, browser, runtimeFor(adapter));
+  const result = await switchCanvasOriginAccess(prepared, browser, runtime);
 
   assert.equal(result.ok, false);
-  assert.equal(result.residualPermissionCount, 0);
+  assert.equal(result.residualPermissionCount, 1);
   assert.equal(result.view.enrolledOrigin, ALPHA);
   assert.deepEqual(browser.storage.local.data.gate2Settings.enrolledOrigins, [ALPHA]);
   assert.equal(browser.permissions.origins.includes(`${ALPHA}/*`), true);
-  assert.equal(browser.permissions.origins.includes(`${BETA}/*`), false);
+  assert.equal(browser.permissions.origins.includes(`${BETA}/*`), true);
+  assert.deepEqual(browser.permissions.requestCalls, []);
+  assert.deepEqual(browser.permissions.removeCalls, []);
   assert.equal(adapter.getState().networkAction, "ALLOW");
 });
 
@@ -101,7 +109,9 @@ test("persistent prior-permission removal failure reports the residual grant", a
     return originalRemove(details);
   };
 
-  const result = await switchCanvasOriginAccess(BETA, browser, runtimeFor(adapter));
+  const runtime = runtimeFor(adapter);
+  const prepared = await prepareCanvasOriginAccess(browser, runtime);
+  const result = await switchCanvasOriginAccess(prepared, browser, runtime);
 
   assert.equal(result.ok, false);
   assert.equal(result.code, "RESIDUAL_PERMISSION");

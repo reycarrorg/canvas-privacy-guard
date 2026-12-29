@@ -64,6 +64,22 @@ export function exactOriginFromUrl(value) {
   }
 }
 
+export function hostedCanvasTargetFromTab(tab) {
+  const origin = supportedCanvasOriginFromUrl(tab?.url);
+  if (
+    !origin?.endsWith(CANVAS_CLOUD_SUFFIX) ||
+    !Number.isInteger(tab.id) || tab.id < 0 ||
+    !Number.isInteger(tab.windowId) || tab.windowId < 0 ||
+    tab.incognito !== false || tab.pendingUrl || tab.status === "loading"
+  ) return null;
+  return { origin, tabId: tab.id, windowId: tab.windowId };
+}
+
+export function sameCanvasTarget(left, right) {
+  return Boolean(left && right && left.origin === right.origin &&
+    left.tabId === right.tabId && left.windowId === right.windowId);
+}
+
 export function exactPermissionPattern(origin) {
   const normalized = normalizeExactHttpsOrigin(origin);
   return normalized ? `${normalized}/*` : null;

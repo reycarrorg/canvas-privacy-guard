@@ -13,7 +13,7 @@
     "https://*.instructure.com/*"
   ],
   "background": {
-    "service_worker": "background/firefox.mjs",
+    "scripts": ["background/firefox.mjs"],
     "type": "module"
   },
   "action": {
@@ -23,7 +23,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "canvas-privacy-guard-gate2@synthetic.invalid",
-      "strict_min_version": "121.0"
+      "strict_min_version": "128.0"
     }
   }
 }

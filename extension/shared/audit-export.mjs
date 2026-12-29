@@ -107,6 +107,7 @@ export function isValidAuditExport(exportPayload) {
     exportPayload.networkAction !== NETWORK_ACTION ||
     exportPayload.blockingRuleCount !== 0 ||
     !STATES.includes(exportPayload.lifecycleState) ||
+    typeof exportPayload.reasonCode !== "string" ||
     !/^[A-Z][A-Z0-9_]{2,63}$/.test(exportPayload.reasonCode) ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:(?:00|15|30|45):00Z$/.test(exportPayload.generatedAtBucket) ||
     !Array.isArray(exportPayload.records) ||

@@ -12,6 +12,7 @@ import {
   isSupportedCanvasOrigin,
 } from "../../extension/shared/origin.mjs";
 import { createInitialState, reduceLifecycle } from "../../extension/shared/reducer.mjs";
+import { isValidRecord } from "../../extension/shared/record.mjs";
 import { insertRecord, pruneRecords } from "../../extension/shared/retention.mjs";
 import {
   makeAuditExport,
@@ -374,4 +375,29 @@ test("T-EXPORT-01 local audit export is deterministic, versioned, closed-schema,
   assert.equal(isValidAuditExport({ ...exportPayload, records: [{ ...validRecord, url: "https://leak.test.invalid" }] }), false);
 
   assert.throws(() => serializeAuditExport({ ...exportPayload, networkAction: "BLOCK" }), /INVALID_AUDIT_EXPORT/);
+
+  // RegExp.test coerces single-element (even nested) arrays into strings.
+  // Both record and export reason codes must be actual JSON strings.
+  assert.equal(isValidRecord(validRecord), true);
+  for (const badReason of [
+    ["FORBIDDEN_CANARY_REASON"],
+    [["FORBIDDEN_CANARY_REASON"]],
+    [validRecord.reasonCode],
+    { reason: "FORBIDDEN_CANARY_REASON" },
+    null,
+    123,
+  ]) {
+    const malformed = { ...validRecord, reasonCode: badReason };
+    assert.equal(isValidRecord(malformed), false);
+    const badExport = { ...exportPayload, reasonCode: badReason };
+    const badRecordExport = { ...exportPayload, records: [malformed] };
+    assert.equal(isValidAuditExport(badExport), false);
+    assert.equal(isValidAuditExport(badRecordExport), false);
+    assert.throws(() => serializeAuditExport(badExport), /INVALID_AUDIT_EXPORT/);
+    assert.throws(() => serializeAuditExport(badRecordExport), /INVALID_AUDIT_EXPORT/);
+    const canonical = makeAuditExport({ ...coreState, reasonCode: badReason }, [malformed, validRecord], nowMs);
+    assert.equal(canonical.reasonCode, "UNKNOWN_STATE");
+    assert.deepEqual(canonical.records, [validRecord]);
+    assert.equal(serializeAuditExport(canonical).includes("FORBIDDEN_CANARY_REASON"), false);
+  }
 });

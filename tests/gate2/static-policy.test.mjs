@@ -38,7 +38,12 @@ test("T-MANIFEST-01 both MV3 manifests use the explicit authenticated-observatio
     assert.equal(JSON.stringify(manifest).includes("<all_urls>"), false);
     assert.equal(manifest.host_permissions.some((origin) => origin.includes("*.")), false);
     assert.equal(Object.hasOwn(manifest, "content_scripts"), false);
-    assert.equal(manifest.background.type, "module");
+    if (name === "manifest.firefox.json") {
+      assert.deepEqual(manifest.background, { scripts: ["background/firefox.mjs"], type: "module" });
+      assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, "128.0");
+    } else {
+      assert.deepEqual(manifest.background, { service_worker: "background/chromium.mjs", type: "module" });
+    }
   }
 });
 
@@ -81,6 +86,8 @@ test("accessible visible state UI is keyboard reachable and truthful without col
     "No optional blocking rule is installed in this preview.",
     "Audit export first shows the exact JSON for review",
   ]) assert.ok(html.includes(label), label);
+  assert.match(html, /<button id="enroll-origin"[^>]*\bdisabled\b/);
+  assert.ok(html.includes('aria-describedby="enrollment-target"'));
   assert.ok(html.includes('aria-live="polite"'));
   assert.ok(html.includes('aria-label="Scrollable redacted activity table"'));
   assert.ok(html.includes('<th scope="col">'));
