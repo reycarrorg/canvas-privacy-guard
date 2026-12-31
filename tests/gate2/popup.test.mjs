@@ -31,7 +31,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createObservationAdapter } from "../../extension/shared/browser-adapter.mjs";
-import { makeFakeBrowser, flushAsyncWork } from "./fake-browser.mjs";
+import { makeFakeBrowser, flushAsyncWork, startWithSyntheticNavigation } from "./fake-browser.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const POPUP_URL = pathToFileURL(path.join(ROOT, "extension/ui/popup.mjs")).href;
@@ -158,7 +158,7 @@ async function makeScenario({ adapterBrowserOptions = {}, initialNowMs = FIXED_N
     now: () => nowMs,
     monotonic: () => 100,
   });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
 
   const doc = makeFakeDocument(ELEMENT_IDS);
 

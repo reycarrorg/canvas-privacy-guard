@@ -4,15 +4,18 @@ export class FakeEvent {
   constructor() {
     this.listeners = new Set();
     this.registrations = [];
+    this.filters = new Map();
   }
 
   addListener(listener, ...registration) {
     this.listeners.add(listener);
     this.registrations.push(registration);
+    this.filters.set(listener, registration[0]);
   }
 
   removeListener(listener) {
     this.listeners.delete(listener);
+    this.filters.delete(listener);
   }
 
   hasListener(listener) {
@@ -25,6 +28,17 @@ export class FakeEvent {
 
   async emit(...args) {
     return Promise.all(this.emitSync(...args));
+  }
+}
+
+class FakeRequestEvent extends FakeEvent {
+  emitSync(event) {
+    // Tests can inject external destinations to exercise the adapter boundary.
+    // Model type filtering so navigation and activity listeners stay distinct.
+    return [...this.listeners].filter((listener) => {
+      const types = this.filters.get(listener)?.types;
+      return !types || types.includes(event?.type);
+    }).map((listener) => listener(structuredClone(event)));
   }
 }
 
@@ -108,11 +122,30 @@ export function makeFakeBrowser({
       onStartup: new FakeEvent(),
       onInstalled: new FakeEvent(),
       onSuspend: new FakeEvent(),
+      onSuspendCanceled: new FakeEvent(),
       onMessage: new FakeEvent(),
     },
-    webRequest: { onBeforeRequest: new FakeEvent() },
+    webRequest: { onBeforeRequest: new FakeRequestEvent(), onCompleted: new FakeRequestEvent() },
   };
   return api;
+}
+
+export function completeSyntheticNavigation(browser, tab) {
+  const request = {
+    type: "main_frame", tabId: tab.id, frameId: 0, parentFrameId: -1,
+    requestId: `navigation-${tab.id}`, url: tab.url, incognito: tab.incognito,
+  };
+  tab.status = "loading";
+  browser.tabs.onUpdated.emitSync(tab.id, { status: "loading" }, tab);
+  browser.webRequest.onBeforeRequest.emitSync(request);
+  browser.webRequest.onCompleted.emitSync({ ...request, statusCode: 200 });
+  tab.status = "complete";
+  browser.tabs.onUpdated.emitSync(tab.id, { url: tab.url, status: "complete" }, tab);
+}
+
+export async function startWithSyntheticNavigation(adapter, browser) {
+  await adapter.start();
+  for (const tab of browser.tabs.rows) completeSyntheticNavigation(browser, tab);
 }
 
 export async function flushAsyncWork() {

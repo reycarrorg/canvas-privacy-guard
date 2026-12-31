@@ -4,17 +4,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createObservationAdapter } from "../../extension/shared/browser-adapter.mjs";
-import { makeFakeBrowser, flushAsyncWork } from "./fake-browser.mjs";
+import { makeFakeBrowser, flushAsyncWork, completeSyntheticNavigation, startWithSyntheticNavigation } from "./fake-browser.mjs";
 
 const CANVAS = "https://canvas.test.invalid";
 
-function holdFirstRead(owner, key) {
+function holdFirstRead(owner, key, match = () => true) {
   const original = owner[key].bind(owner);
   let signal;
   let release;
   const entered = new Promise((resolve) => { signal = resolve; });
   const gate = new Promise((resolve) => { release = resolve; });
   owner[key] = async (...args) => {
+    if (!match(...args)) return original(...args);
     owner[key] = original;
     const snapshot = await original(...args);
     signal();
@@ -51,7 +52,7 @@ for (const [event, expected] of [
     assert.equal(adapter.getState().state, expected);
     assert.equal(adapter.getState().networkAction, "ALLOW");
     assert.equal(adapter.isRequestObserverAttached(), false);
-    assert.deepEqual(browser.webRequest.onBeforeRequest.registrations, []);
+    assert.equal(browser.webRequest.onBeforeRequest.listeners.size, event === "suspend" ? 0 : 1);
   });
 }
 
@@ -65,7 +66,7 @@ for (const phase of ["settings", "permissions"]) {
     });
     const adapter = createObservationAdapter(browser, "synthetic");
     const read = phase === "settings"
-      ? holdFirstRead(browser.storage.local, "get")
+      ? holdFirstRead(browser.storage.local, "get", (key) => key === "gate2Settings")
       : holdFirstRead(browser.permissions, "getAll");
     const startup = adapter.start();
     await read.entered;
@@ -78,6 +79,8 @@ for (const phase of ["settings", "permissions"]) {
     await startup;
     browser.tabs.onUpdated.emitSync(tab.id, {}, tab);
     assert.deepEqual(browser.permissions.removeCalls, []);
+    assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
+    completeSyntheticNavigation(browser, tab);
     assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
     assert.equal(adapter.isRequestObserverAttached(), true);
   });
@@ -87,11 +90,11 @@ test("a delivered child frame stays paused across permission refresh until its t
   const browser = makeFakeBrowser();
   browser.tabs.rows.push({ ...browser.tabs.rows[0], id: 2 });
   const adapter = createObservationAdapter(browser, "synthetic");
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const result = browser.webRequest.onBeforeRequest.emitSync({
     tabId: 1, parentFrameId: 0, type: "sub_frame", url: "https://optional.test.invalid/frame",
   });
-  assert.deepEqual(result, [undefined]);
+  assert.deepEqual(result, [undefined, undefined]);
   await flushAsyncWork();
   await adapter.handleMessage({ command: "RECONCILE_PERMISSIONS" });
   assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
@@ -106,7 +109,7 @@ test("a delivered child frame stays paused across permission refresh until its t
 test("an invalid enrollment is never interpreted as remove enrollment", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic");
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   for (const origin of [null, undefined, {}, "", "https://*.instructure.com", CANVAS + "/courses"]) {
     const reply = await adapter.handleMessage({ command: "ENROLL_ORIGIN", origin });
     assert.equal(reply.ok, false);
@@ -129,19 +132,21 @@ test("continuous tab changes stop reconstruction without attaching a listener", 
     browser.tabs.onUpdated.emitSync(1, {}, browser.tabs.rows[0]);
     return query();
   };
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   assert.equal(attempts, 3);
   assert.equal(adapter.getState().state, "UNCERTAIN_ALLOW");
   assert.equal(adapter.isRequestObserverAttached(), false);
   browser.tabs.query = query;
   await adapter.reconstruct();
+  assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
+  completeSyntheticNavigation(browser, browser.tabs.rows[0]);
   assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
 });
 
 async function withActivity() {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic");
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   browser.webRequest.onBeforeRequest.emitSync({
     url: "https://optional.test.invalid/collect", initiator: CANVAS,
     method: "POST", type: "beacon", tabId: 1, parentFrameId: -1,
@@ -164,7 +169,9 @@ test("enrollment changes cannot override the user's emergency disable preference
   await adapter.reconstruct();
   assert.equal(adapter.getState().state, "DISABLED");
   const enabled = await adapter.handleMessage({ command: "TOGGLE_DISABLED" });
-  assert.equal(enabled.view.state, "ACTIVE_OBSERVE");
+  assert.equal(enabled.view.state, "ASSESSMENT_SAFE");
+  completeSyntheticNavigation(browser, browser.tabs.rows[0]);
+  assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
   assert.equal(adapter.isRequestObserverAttached(), true);
 });
 
@@ -180,7 +187,7 @@ test("an older enrollment cannot overwrite a concurrent emergency disable", asyn
   await adapter.reconstruct();
   assert.equal(browser.storage.local.data.gate2Settings.disabled, true);
   assert.equal(adapter.getState().state, "DISABLED");
-  assert.equal(browser.webRequest.onBeforeRequest.registrations.length, 1);
+  assert.equal(browser.webRequest.onBeforeRequest.listeners.size, 0);
   assert.equal(adapter.isRequestObserverAttached(), false);
 });
 
@@ -198,7 +205,9 @@ test("deleting activity cannot resolve a residual permission mismatch", async ()
   assert.equal(adapter.isRequestObserverAttached(), false);
   const verified = await adapter.handleMessage({ command: "RECONCILE_PERMISSIONS" });
   assert.equal(verified.view.residualPermissionCount, 0);
-  assert.equal(verified.view.state, "ACTIVE_OBSERVE");
+  assert.equal(verified.view.state, "ASSESSMENT_SAFE");
+  completeSyntheticNavigation(browser, browser.tabs.rows[0]);
+  assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
   assert.equal(adapter.isRequestObserverAttached(), true);
 });
 
@@ -299,7 +308,7 @@ async function timedActivity({ twoRows = false, readProspectiveRules } = {}) {
   const adapter = createObservationAdapter(browser, "synthetic", {
     now: () => currentTime, monotonic: () => 100, readProspectiveRules,
   });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const capture = async () => {
     browser.webRequest.onBeforeRequest.emitSync({
       url: "https://optional.test.invalid/collect", initiator: CANVAS,

@@ -92,13 +92,18 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
 
   let coreState = createInitialState();
   let enrolledOrigins = [];
-  let requestObserverAttached = false;
+  let requestObserver = null;
+  let navigationObserver = null;
   let started = false;
+  let suspended = false;
   let reconstructionVersion = 0;
   let observationGeneration = 0;
   let tabRevision = 0;
-  // A tab snapshot has no frame information. Keep delivered pauses in memory
-  // across permission refreshes for the lifetime of the affected tab.
+  // A top-level tab snapshot cannot identify the document's existing frames.
+  // Positive evidence lasts only while this runtime can watch its navigation.
+  const confirmedTabs = new Set();
+  const pendingNavigations = new Map();
+  const loadingTabs = new Map();
   const pausedTabs = new Map();
   let activityQueue = Promise.resolve();
   let privacyQueue = Promise.resolve();
@@ -131,7 +136,10 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     // Detach immediately, even when another settings transaction is in progress.
     // Tab events must not reattach the observer while either action is pending.
     pendingPrivacyActions += 1;
-    if (changesSettings) reconstructionVersion += 1;
+    if (changesSettings) {
+      reconstructionVersion += 1;
+      resetDocumentEvidence();
+    }
     observationGeneration += 1;
     detachRequestObserver();
     const baseline = activityBaseline();
@@ -162,36 +170,37 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
   }
 
   function suspendSurface(key, assessment) {
-    const surface = key ? coreState.surfaces[key] : null;
-    if (!surface || surface.phase !== "recognized") {
-      enterFault("ADAPTER_ERROR");
+    if (!key) {
+      enterFault();
       return;
     }
+    const surface = coreState.surfaces[key];
     pausedTabs.set(key, assessment);
-    const baseline = activityBaseline();
     observationGeneration += 1;
     detachRequestObserver();
-    dispatch({
-      kind: "FRAME_CLASS_CHANGED",
-      surface: { ...surface, assessment },
-      nowMonotonic: monotonic(),
-    });
-    void restoreActivityBaseline(baseline).catch(() => enterFault("STORAGE_ERROR"));
+    if (surface?.phase === "recognized") {
+      dispatch({
+        kind: "FRAME_CLASS_CHANGED",
+        surface: { ...surface, assessment },
+        nowMonotonic: monotonic(),
+      });
+    }
   }
 
   function detachRequestObserver() {
-    if (!requestObserverAttached) return;
-    browserApi.webRequest.onBeforeRequest.removeListener(onBeforeRequest);
-    requestObserverAttached = false;
+    const previous = requestObserver;
+    requestObserver = null;
+    if (previous) browserApi.webRequest.onBeforeRequest.removeListener(previous);
   }
 
   function syncRequestObserver() {
-    const shouldAttach = pendingPrivacyActions === 0 && coreState.observationEligible === true;
+    const shouldAttach = pendingPrivacyActions === 0 && navigationObserver !== null &&
+      coreState.observationEligible === true;
     if (!shouldAttach) {
       detachRequestObserver();
       return;
     }
-    if (!requestObserverAttached) {
+    if (!requestObserver) {
       const canvasPattern = enrolledOrigins.length === 1
         ? exactPermissionPattern(enrolledOrigins[0])
         : null;
@@ -199,18 +208,131 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
         enterFault("ADAPTER_ERROR");
         return;
       }
-      browserApi.webRequest.onBeforeRequest.addListener(
-        onBeforeRequest,
-        { urls: [canvasPattern, exactPermissionPattern(OPTIONAL_ORIGIN)] },
-      );
-      requestObserverAttached = true;
+      const observer = (details) => {
+        if (requestObserver === observer) onBeforeRequest(details);
+      };
+      browserApi.webRequest.onBeforeRequest.addListener(observer, {
+        urls: [canvasPattern, exactPermissionPattern(OPTIONAL_ORIGIN)],
+      });
+      requestObserver = observer;
     }
+  }
+
+  function resetDocumentEvidence() {
+    const previous = navigationObserver;
+    navigationObserver = null;
+    confirmedTabs.clear();
+    pendingNavigations.clear();
+    loadingTabs.clear();
+    pausedTabs.clear();
+    if (previous) {
+      browserApi.webRequest.onBeforeRequest.removeListener(previous.started);
+      browserApi.webRequest.onCompleted.removeListener(previous.completed);
+    }
+  }
+
+  function watchNavigation(origin) {
+    if (origin === (navigationObserver?.origin ?? null)) return;
+    resetDocumentEvidence();
+    if (!origin) return;
+    const { onBeforeRequest, onCompleted } = browserApi.webRequest;
+    // This listener only fences document changes. It has no activity path.
+    const observer = {
+      origin,
+      started(details) {
+        if (navigationObserver === observer) onNavigationStarted(details, origin);
+      },
+      completed(details) {
+        if (navigationObserver === observer) onNavigationCompleted(details, origin);
+      },
+    };
+    const navigationFilter = {
+      urls: [exactPermissionPattern(origin), exactPermissionPattern(OPTIONAL_ORIGIN)],
+      types: ["main_frame", "sub_frame"],
+    };
+    onBeforeRequest.addListener(observer.started, navigationFilter);
+    try {
+      onCompleted.addListener(observer.completed, {
+        urls: [exactPermissionPattern(origin)], types: ["main_frame"],
+      });
+    } catch (error) {
+      onBeforeRequest.removeListener(observer.started);
+      throw error;
+    }
+    navigationObserver = observer;
+  }
+
+  function forgetTab(tabId) {
+    const key = `tab:${tabId}`;
+    confirmedTabs.delete(key);
+    pendingNavigations.delete(key);
+    loadingTabs.delete(key);
+    pausedTabs.delete(key);
+    return key;
+  }
+
+  function onNavigationStarted(details, origin) {
+    try {
+      if (details?.incognito === true || !Number.isInteger(details?.tabId) ||
+          details.tabId < 0) return undefined;
+      const key = `tab:${details.tabId}`;
+      const pending = pendingNavigations.get(key);
+      if (details.type === "sub_frame") {
+        if (pending) pending.childSeen = true;
+        if (loadingTabs.has(key)) loadingTabs.set(key, true);
+        if (confirmedTabs.has(key) && !pausedTabs.has(key)) suspendSurface(key, "unknown");
+        return undefined;
+      }
+      if (details.type !== "main_frame") return undefined;
+      const surface = surfaceFromTab({ id: details.tabId, url: details.url }, [origin], monotonic());
+      const prior = coreState.surfaces[key];
+      if (!surface && !prior && !pending) return undefined;
+      confirmedTabs.delete(key);
+      const assessment = surface?.assessment === "suspected" ? "suspected" : "unknown";
+      if (surface?.assessment === "not_suspected" && details.frameId === 0 && details.parentFrameId === -1 &&
+          typeof details.requestId === "string" && details.requestId.length > 0) {
+        if (pending?.requestId !== details.requestId) {
+          pendingNavigations.set(key, { requestId: details.requestId, completed: false, childSeen: false });
+          // A new member can begin loading before its enrolled URL becomes
+          // readable in tabs.onUpdated. The enrolled main request is its start.
+          if (!prior && !loadingTabs.has(key)) loadingTabs.set(key, false);
+        }
+      } else {
+        pendingNavigations.delete(key);
+      }
+      if (prior?.phase === "recognized") {
+        suspendSurface(key, assessment);
+      } else if (surface) {
+        dispatch({ kind: "TAB_COMMITTED", surface: { ...surface, assessment }, nowMonotonic: monotonic() });
+      }
+    } catch {
+      enterFault();
+    }
+    return undefined;
+  }
+
+  function onNavigationCompleted(details, origin) {
+    try {
+      if (details?.incognito === true || details?.type !== "main_frame" ||
+          !Number.isInteger(details.tabId) || details.frameId !== 0 || details.parentFrameId !== -1) {
+        return undefined;
+      }
+      const pending = pendingNavigations.get(`tab:${details.tabId}`);
+      if (!pending || pending.requestId !== details.requestId) return undefined;
+      const surface = surfaceFromTab({ id: details.tabId, url: details.url }, [origin], monotonic());
+      pending.completed = surface?.assessment === "not_suspected" &&
+        [200, 203, 304].includes(details.statusCode);
+    } catch {
+      enterFault();
+    }
+    return undefined;
   }
 
   function enterFault(kind = "ADAPTER_ERROR") {
     reconstructionVersion += 1;
     observationGeneration += 1;
     detachRequestObserver();
+    resetDocumentEvidence();
     dispatch({ kind, nowMonotonic: monotonic() });
   }
 
@@ -283,9 +405,14 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
   }
 
   async function commitActivityRetention(records, options = {}) {
+    const retained = await refreshRetention(records, options);
+    committedActivity = structuredClone(retained);
+    return retained;
+  }
+
+  async function refreshRetention(records, options = {}) {
     let retained = records;
     for (;;) {
-      committedActivity = structuredClone(retained);
       await scheduleRetention(retained);
       const current = pruneRecords(retained, now());
       if (current.length === retained.length) return retained;
@@ -310,40 +437,44 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       enterFault("SCHEMA_ERROR");
       return;
     }
+    let baseline;
     try {
       if (generation !== observationGeneration) return;
       const activity = await readActivity();
       if (generation !== observationGeneration || !coreState.observationEligible) return;
       const next = insertRecord(activity, record, now());
       if (generation !== observationGeneration) return;
-      const retained = await writeRetainedActivity(next);
-      if (generation !== observationGeneration) {
-        // A pause or permission change arrived during storage.set. Restore only
-        // still-retained pre-write rows before any waiting export reads.
-        const restored = await writeRetainedActivity(activity, { removeEmpty: true });
-        await commitActivityRetention(restored, { removeEmpty: true });
+      baseline = activity;
+      const retained = await refreshRetention(await writeRetainedActivity(next));
+      if (generation === observationGeneration) {
+        committedActivity = structuredClone(retained);
         return;
       }
-      await commitActivityRetention(retained);
     } catch {
       enterFault("STORAGE_ERROR");
+    }
+    if (baseline) {
+      // A pause, suspend or failure can arrive during storage or alarm I/O.
+      // Restore only still-retained rows before any waiting audit read.
+      try {
+        const restored = await writeRetainedActivity(baseline, { removeEmpty: true });
+        await commitActivityRetention(restored, { removeEmpty: true });
+      } catch {
+        enterFault("STORAGE_ERROR");
+      }
     }
   }
 
   function onBeforeRequest(rawEvent) {
+    if (rawEvent?.incognito === true ||
+        rawEvent?.type === "main_frame" || rawEvent?.type === "sub_frame") return undefined;
     let redacted = null;
     const generation = observationGeneration;
     try {
       const key = rawEvent && Number.isInteger(rawEvent.tabId) ? `tab:${rawEvent.tabId}` : null;
       const recognizedSurface = key !== null && coreState.surfaces[key]?.phase === "recognized";
-      if (
-        recognizedSurface &&
-        (!Number.isInteger(rawEvent.parentFrameId) || rawEvent.parentFrameId < -1)
-      ) {
-        suspendSurface(key, "unknown");
-        return undefined;
-      }
-      if (recognizedSurface && rawEvent.parentFrameId >= 0) {
+      if (recognizedSurface && (rawEvent.parentFrameId !== -1 ||
+          (rawEvent.frameId !== undefined && rawEvent.frameId !== 0))) {
         suspendSurface(key, "unknown");
         return undefined;
       }
@@ -374,18 +505,20 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     return undefined;
   }
 
-  async function reconstruct(kind = "WAKE", { reconcilePermissions = false } = {}) {
+  async function reconstruct(kind = "WAKE", { reconcilePermissions = false, resetDocuments = false } = {}) {
     const version = ++reconstructionVersion;
+    suspended = false;
     observationGeneration += 1;
     detachRequestObserver();
+    if (resetDocuments || kind !== "WAKE") resetDocumentEvidence();
     dispatch({ kind, nowMonotonic: monotonic() });
     try {
+      await enqueueActivity(readActivity);
+      if (version !== reconstructionVersion) return coreState;
       const rules = await readProspectiveRules();
       if (version !== reconstructionVersion) return coreState;
       const ruleStateEmpty = Array.isArray(rules) && rules.length === 0;
       const settings = await readSettings();
-      if (version !== reconstructionVersion) return coreState;
-      await enqueueActivity(readActivity);
       if (version !== reconstructionVersion) return coreState;
       const permissions = await inspectPermissions(
         settings.enrolledOrigins[0] || null,
@@ -398,6 +531,10 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       const enrollmentValid = enrolledOrigins.length === 1 && isSupportedCanvasOrigin(enrolledOrigins[0]);
       const permissionValid = enrollmentValid && hasExactPermission(enrolledOrigins[0], permissionOrigins);
       const permissionsConsistent = residualPatterns.length === 0;
+      const navTarget = !settings.disabled && permissionValid && permissionsConsistent && ruleStateEmpty
+        ? enrolledOrigins[0]
+        : null;
+      if ((navigationObserver?.origin ?? null) !== navTarget) resetDocumentEvidence();
       // onUpdated/onRemoved may arrive while query() still holds an older
       // snapshot. Never attach from that snapshot or spin on a busy browser.
       let tabs;
@@ -409,7 +546,9 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
         if (attempt === 2) throw new Error("UNSTABLE_TAB_SNAPSHOT");
       }
       if (!Array.isArray(tabs)) throw new Error("INVALID_TAB_SNAPSHOT");
-      const surfaces = tabs.map(currentSurface).filter(Boolean);
+      const surfaces = tabs.map((tab) => currentSurface(surfaceFromTab(tab, enrolledOrigins, monotonic()), tab))
+        .filter(Boolean);
+      watchNavigation(navTarget);
       dispatch({
         kind: "TAB_SNAPSHOT",
         disabled: settings.disabled,
@@ -432,27 +571,54 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     }
   }
 
-  function currentSurface(tab) {
-    const surface = surfaceFromTab(tab, enrolledOrigins, monotonic());
-    if (surface && pausedTabs.has(surface.key)) {
-      surface.assessment = pausedTabs.get(surface.key);
+  function currentSurface(surface, tab) {
+    if (surface?.assessment === "not_suspected") {
+      surface.assessment = pausedTabs.get(surface.key) ||
+        (confirmedTabs.has(surface.key) && tab.status === "complete" && tab.discarded !== true
+          ? "not_suspected"
+          : "unknown");
     }
     return surface;
   }
 
-  async function handleTabChanged(tabId, tab) {
+  async function handleTabChanged(tabId, tab, changeInfo = {}) {
     try {
       if (!Number.isInteger(tabId) || tab?.id !== tabId) throw new Error("INVALID_TAB_EVENT");
       tabRevision += 1;
-      const surface = currentSurface(tab);
+      if (suspended) {
+        await reconstruct();
+        return;
+      }
       const key = `tab:${String(tabId)}`;
-      if (surface) {
-        const prior = coreState.surfaces[key];
-        if (prior?.phase === "recognized" && prior.assessment !== "not_suspected") {
-          surface.assessment = prior.assessment;
+      const prior = coreState.surfaces[key];
+      const next = surfaceFromTab(tab, enrolledOrigins, monotonic());
+      if (changeInfo.status === "loading" && (next || prior || pendingNavigations.has(key))) {
+        loadingTabs.set(key, loadingTabs.get(key) ?? false);
+      }
+      if (tab.status !== "complete" || tab.discarded === true || next?.assessment !== "not_suspected") {
+        confirmedTabs.delete(key);
+      }
+      if (changeInfo.status === "complete") {
+        const pending = pendingNavigations.get(key);
+        const cleanLoad = loadingTabs.get(key) === false;
+        pendingNavigations.delete(key);
+        loadingTabs.delete(key);
+        confirmedTabs.delete(key);
+        if (cleanLoad && tab.status === "complete" && tab.discarded !== true && next?.assessment === "not_suspected" &&
+            pending?.completed && !pending.childSeen) {
+          pausedTabs.delete(key);
+          confirmedTabs.add(key);
         }
+      }
+      const surface = currentSurface(next, tab);
+      if (surface) {
         dispatch({ kind: "TAB_COMMITTED", surface, nowMonotonic: monotonic() });
-      } else if (coreState.surfaces[key]) {
+      } else if (prior && tab.incognito !== true &&
+          (typeof tab.url !== "string" || changeInfo.status === "loading" || tab.status === "loading")) {
+        // A temporarily unreadable tab does not prove the document left.
+        dispatch({ kind: "TAB_COMMITTED", surface: { ...prior, assessment: "unknown" }, nowMonotonic: monotonic() });
+      } else if (prior) {
+        forgetTab(tabId);
         dispatch({ kind: "TAB_REMOVED", key, nowMonotonic: monotonic() });
       }
     } catch {
@@ -472,6 +638,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
         await restoreActivityBaseline(baseline);
         const rules = await readProspectiveRules();
         reconstructionVersion += 1;
+        resetDocumentEvidence();
         dispatch({ kind: "DISABLE", ruleStateEmpty: Array.isArray(rules) && rules.length === 0, nowMonotonic: monotonic() });
       } catch (error) {
         await restoreActivityBaseline(baseline);
@@ -610,6 +777,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
   async function handleMessage(message) {
     if (!message || typeof message !== "object") return { ok: false, code: "INVALID_COMMAND" };
     try {
+      if (suspended) await reconstruct();
       if (message.command === "GET_VIEW") {
         if (pendingPrivacyActions > 0) await privacyQueue;
         const activity = await enqueueActivity(readActivity);
@@ -708,33 +876,42 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       browserApi.runtime.onSuspend.addListener(() => {
         reconstructionVersion += 1;
         observationGeneration += 1;
-        pausedTabs.clear();
+        suspended = true;
         detachRequestObserver();
+        resetDocumentEvidence();
         dispatch({ kind: "SUSPEND", nowMonotonic: monotonic() });
       });
     }
-    browserApi.permissions.onAdded.addListener(() => void reconstruct("WAKE"));
-    browserApi.permissions.onRemoved.addListener(() => void reconstruct("WAKE"));
+    if (typeof browserApi.runtime.onSuspendCanceled?.addListener === "function") {
+      browserApi.runtime.onSuspendCanceled.addListener(() => { if (suspended) void reconstruct(); });
+    }
+    browserApi.permissions.onAdded.addListener(() => void reconstruct("WAKE", { resetDocuments: true }));
+    browserApi.permissions.onRemoved.addListener(() => void reconstruct("WAKE", { resetDocuments: true }));
     browserApi.alarms.onAlarm.addListener((alarm) => {
       if (alarm?.name !== RETENTION_ALARM) return;
-      void enqueueActivity(() => readActivity()).catch(() => enterFault("STORAGE_ERROR"));
+      if (suspended) void reconstruct();
+      else void enqueueActivity(readActivity).catch(() => enterFault("STORAGE_ERROR"));
     });
-    browserApi.tabs.onUpdated.addListener((tabId, _changeInfo, tab) => void handleTabChanged(tabId, tab));
+    browserApi.tabs.onUpdated.addListener((tabId, changeInfo, tab) => void handleTabChanged(tabId, tab, changeInfo));
     const onActivated = browserApi.tabs.onActivated;
     if (typeof onActivated?.addListener === "function") {
-      onActivated.addListener(() => { tabRevision += 1; });
+      onActivated.addListener(() => {
+        tabRevision += 1;
+        if (suspended) void reconstruct();
+      });
     }
     browserApi.tabs.onRemoved.addListener((tabId) => {
       tabRevision += 1;
-      const key = `tab:${String(tabId)}`;
-      pausedTabs.delete(key);
+      const key = forgetTab(tabId);
+      if (suspended) void reconstruct();
       if (coreState.surfaces[key]) dispatch({ kind: "TAB_REMOVED", key, nowMonotonic: monotonic() });
     });
     const onReplaced = browserApi.tabs.onReplaced;
     if (typeof onReplaced?.addListener === "function") {
-      onReplaced.addListener((_addedTabId, removedTabId) => {
+      onReplaced.addListener((addedTabId, removedTabId) => {
         tabRevision += 1;
-        pausedTabs.delete(`tab:${String(removedTabId)}`);
+        forgetTab(removedTabId);
+        forgetTab(addedTabId);
         void reconstruct("WAKE");
       });
     }
@@ -753,7 +930,7 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
     handleMessage,
     handleTabChanged,
     getState: () => structuredClone(coreState),
-    isRequestObserverAttached: () => requestObserverAttached,
+    isRequestObserverAttached: () => requestObserver !== null,
     constants: Object.freeze({ SYNTHETIC_CANVAS_ORIGIN, OPTIONAL_ORIGIN, IDENTITY_ORIGIN }),
   });
 }

@@ -16,7 +16,9 @@ const OTHER = "https://external.test.invalid";
 const CANARY = "SYNTHETIC_FRAME_CANARY";
 
 async function verify(engine) {
-  const { makeFakeBrowser, flushAsyncWork } = await import("../gate2/fake-browser.mjs");
+  const {
+    makeFakeBrowser, flushAsyncWork, completeSyntheticNavigation, startWithSyntheticNavigation,
+  } = await import("../gate2/fake-browser.mjs");
   const { isValidAuditExport } = await import("../../extension/shared/audit-export.mjs");
   const { createObservationAdapter } = await import("../../extension/shared/browser-adapter.mjs");
   const browser = makeFakeBrowser();
@@ -52,7 +54,7 @@ async function verify(engine) {
 
   const tab = await context.newPage();
   await tab.goto(browser.tabs.rows[0].url);
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const popup = await context.newPage();
   const downloads = [];
   popup.on("download", (download) => downloads.push(download));
@@ -69,12 +71,14 @@ async function verify(engine) {
   await expectState("ACTIVE_OBSERVE");
   await popup.keyboard.press("Tab");
   assert.equal(await popup.evaluate(() => document.activeElement.id), "toggle-disabled");
-  for (const state of ["DISABLED", "ACTIVE_OBSERVE"]) {
+  for (const state of ["DISABLED", "ASSESSMENT_SAFE"]) {
     await popup.keyboard.press("Space");
     await popup.waitForFunction((code) => document.querySelector("#state-code").textContent === code,
       state, { timeout: 5000 });
-    assert.equal(adapter.isRequestObserverAttached(), state === "ACTIVE_OBSERVE");
+    assert.equal(adapter.isRequestObserverAttached(), false);
   }
+  await tab.reload();
+  completeSyntheticNavigation(browser, browser.tabs.rows[0]);
   assert.deepEqual(browser.webRequest.onBeforeRequest.emitSync({
     url: CANVAS + "/courses/synthetic/module.css?" + CANARY,
     initiator: CANVAS, method: "GET", type: "stylesheet", tabId: 1, parentFrameId: -1,
@@ -131,6 +135,9 @@ async function verify(engine) {
   await browser.permissions.request(grant);
   browser.permissions.onAdded.emitSync(grant);
   await flushAsyncWork();
+  await expectState("ASSESSMENT_SAFE");
+  await tab.reload();
+  completeSyntheticNavigation(browser, browser.tabs.rows[0]);
   await expectState("ACTIVE_OBSERVE");
   for (const origin of [OTHER, OPTIONAL]) {
     await tab.evaluate((url) => {
@@ -143,7 +150,7 @@ async function verify(engine) {
     assert.equal(tab.frames().at(-1).url(), origin + "/frame?" + CANARY);
     await expectState(origin === OTHER ? "ACTIVE_OBSERVE" : "ASSESSMENT_SAFE");
   }
-  assert.deepEqual(delivered, [undefined]);
+  assert.deepEqual(delivered, [undefined, undefined]);
   await adapter.handleMessage({ command: "RECONCILE_PERMISSIONS" });
   await expectState("ASSESSMENT_SAFE");
   assert.equal(await popup.locator("#activity-body tr").count(), 0);

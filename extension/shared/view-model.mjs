@@ -8,7 +8,7 @@ const LABELS = Object.freeze({
   CANDIDATE: ["Checking origin", "A navigation is awaiting an exact committed-origin check."],
   SSO_TRANSIT: ["Paused for sign-in", "Identity-provider traffic is not accessed or observed."],
   ACTIVE_OBSERVE: ["Observing", "Only bounded categorical metadata is stored locally."],
-  ASSESSMENT_SAFE: ["Assessment-safe — observation and filtering paused", "Unknown or suspected assessment context dominates all windows."],
+  ASSESSMENT_SAFE: ["Assessment-safe — observation paused", "To resume, load a regular course page in each affected Canvas tab or close that tab."],
   UNCERTAIN_ALLOW: ["Uncertain — allowing traffic", "Observation stopped because authoritative state could not be verified."],
   STOPPING: ["Stopping safely", "Volatile observation state is being discarded."],
 });

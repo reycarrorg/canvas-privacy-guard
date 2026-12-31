@@ -35,7 +35,7 @@ Authoritative inputs are exact enrolled origins, current permission grants, curr
 
 The assessment tripwire receives only a versioned route class and frame-origin category. Unknown equals suspected. It must not inspect DOM, page text, quiz content, answer fields, focus/visibility event payloads, cookies, headers, bodies, queries, fragments, grades, login state, or identity.
 
-Event delivery is a hint, not durable truth. A full current snapshot is authoritative after wake, detected gaps, permission changes, tab replacement, and adapter exceptions.
+Event delivery is a hint, not durable truth. Reconcile the current permission and membership snapshot after wake, detected gaps, permission changes, tab replacement, and adapter exceptions. A top-level tab snapshot establishes membership and route class. Existing frame state remains unknown after a gap in runtime coverage.
 
 ## Context dominance
 
@@ -63,11 +63,11 @@ The map is memory/session state, not local persistent storage. It may use browse
 
 | Event | Preconditions | Required transition and side effects |
 | --- | --- | --- |
-| Runtime start/wake/install/update | Any | Enter `INITIALIZING_ALLOW`; remove future session rules; read disable/enrollment/permission; enumerate tabs; rebuild; then derive state |
+| Runtime start/wake/install/update | Any | Enter `INITIALIZING_ALLOW`; prune expired activity; check future session rules and exact permission; rebuild membership with unknown frame state for documents without current evidence |
 | Emergency disable | Any | Enter `DISABLED`; detach optional observers; clear volatile records/maps; remove future rules; preserve enrolled origins and already-redacted history until separate deletion |
 | Explicit re-enable | `DISABLED` | Enter `INITIALIZING_ALLOW`; reconstruct; do not restore prior active membership |
 | Permission revoked/missing | Any active/candidate/transit state | Stop observation; remove future rules; reconcile; derive `NO_PERMISSION` or `UNCERTAIN_ALLOW` if removal/readback fails |
-| Top-level navigation starts | Any enabled state | Mark surface `CANDIDATE`; allow; do not recognize until commit |
+| Top-level navigation starts | Any enabled state | Invalidate the prior document evidence. Keep an unresolved Canvas document assessment-safe until commit or verified departure. |
 | Commit to exact enrolled origin | Valid permission, non-private | Add/update recognized member; classify assessment route; derive `ASSESSMENT_SAFE` or `ACTIVE_OBSERVE` |
 | Commit away from enrolled origin | Recognized member | Remove recognized membership; enter `SSO_TRANSIT` only if strict transit conditions hold; otherwise derive remaining context state |
 | Tab/window removed or tab replaced | Member exists or event is unexpected | Remove only matching membership; reconcile replacement; derive state; unknown removal never deletes another member |
@@ -99,12 +99,13 @@ Any future private support requires a new ADR and browser-specific proof of stor
 No in-memory boolean is authoritative. On every runtime wake:
 
 1. Set `INITIALIZING_ALLOW` before exposing an active indicator.
-2. Remove and read back any future session-rule set; Gate 2 expects an empty set.
-3. Read local disable and exact-origin enrollment settings.
-4. Read current browser permission grants.
-5. Enumerate current non-private tabs across every window and classify committed origin/assessment categories.
-6. Build a new volatile map and derive state.
-7. Start redacted observation only if the result is `ACTIVE_OBSERVE`.
+2. Prune expired activity and schedule the next deadline.
+3. Check future session rules and the local disable and enrollment settings. Gate 2 expects an empty rule set.
+4. Read current browser permission grants and enumerate non-private tabs across every window.
+5. Classify committed origin and route categories. After a runtime restart or other coverage gap, keep already-open Canvas documents assessment-safe until fresh evidence arrives.
+6. Start redacted observation only if the result is `ACTIVE_OBSERVE`.
+
+With verified enrollment and permission, Gate 2 uses a non-blocking navigation listener on the existing exact host filters. It correlates a top-level request and successful completion in memory, then requires a completed tab load to a recognized course route. Delivered child navigation during that load keeps the document paused. A cached or restored page without sufficient navigation evidence remains paused. Closing the affected tab removes its membership. These listeners return `undefined` and write no activity. Request correlation and tab keys are discarded when coverage ends and never enter local storage or exports.
 
 Failure at any step enters `UNCERTAIN_ALLOW`. A stale badge, count, map, timer, or prospective rule is never reused.
 

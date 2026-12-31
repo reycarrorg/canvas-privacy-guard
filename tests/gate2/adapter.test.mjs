@@ -6,7 +6,9 @@ import test from "node:test";
 import { createObservationAdapter } from "../../extension/shared/browser-adapter.mjs";
 import { isValidAuditExport, serializeAuditExport } from "../../extension/shared/audit-export.mjs";
 import { minimizeRawRequest } from "../../extension/shared/request-redactor.mjs";
-import { makeFakeBrowser, flushAsyncWork } from "./fake-browser.mjs";
+import {
+  makeFakeBrowser, flushAsyncWork, completeSyntheticNavigation, startWithSyntheticNavigation,
+} from "./fake-browser.mjs";
 
 const FIXED_NOW = Date.parse("2026-01-01T12:07:39Z");
 
@@ -26,7 +28,7 @@ function syntheticRequest(overrides = {}) {
 test("T-ADAPTER-01 real adapter path reconstructs exact synthetic permissions", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
   assert.equal(adapter.isRequestObserverAttached(), true);
   browser.permissions.origins = ["https://*.test.invalid/*"];
@@ -75,7 +77,7 @@ test("Firefox background accepts GET_VIEW before startup settles without tabs.on
 test("Chromium tab replacement still reconstructs the current tab", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "chromium");
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   assert.ok(adapter.getState().surfaces["tab:1"]);
   assert.equal(browser.tabs.onReplaced.listeners.size, 1);
   browser.tabs.rows[0].id = 2;
@@ -103,13 +105,17 @@ test("T-AUTH-01 one exact authenticated Canvas cloud origin can be enrolled", as
     now: () => FIXED_NOW,
     monotonic: () => 100,
   });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
   assert.equal(adapter.isRequestObserverAttached(), true);
-  assert.deepEqual(browser.webRequest.onBeforeRequest.registrations[0], [{ urls: [
-    `${canvasOrigin}/*`,
-    "https://optional.test.invalid/*",
-  ] }]);
+  const urls = [`${canvasOrigin}/*`, "https://optional.test.invalid/*"];
+  assert.deepEqual(browser.webRequest.onBeforeRequest.registrations, [
+    [{ urls, types: ["main_frame", "sub_frame"] }],
+    [{ urls }],
+  ]);
+  assert.deepEqual(browser.webRequest.onCompleted.registrations, [
+    [{ urls: [`${canvasOrigin}/*`], types: ["main_frame"] }],
+  ]);
   const response = await adapter.handleMessage({ command: "GET_VIEW" });
   assert.equal(response.ok, true);
   assert.equal(response.view.enrolledOrigin, canvasOrigin);
@@ -122,7 +128,7 @@ test("T-AUTH-02 arbitrary authenticated websites cannot be enrolled as Canvas", 
     now: () => FIXED_NOW,
     monotonic: () => 100,
   });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const response = await adapter.handleMessage({
     command: "ENROLL_ORIGIN",
     origin: "https://accounts.example.com",
@@ -154,7 +160,7 @@ test("startup reconciliation removes only residual exact hosted-Canvas grants", 
     now: () => FIXED_NOW,
     monotonic: () => 100,
   });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   assert.equal(browser.permissions.origins.includes(`${alpha}/*`), false);
   assert.equal(browser.permissions.origins.includes(`${beta}/*`), true);
   assert.equal(browser.permissions.origins.includes("https://*.instructure.com/*"), false);
@@ -231,7 +237,7 @@ test("malformed parent-frame identifiers are never reinterpreted as top-level", 
 test("malformed delivered frame metadata suspends observation and stores nothing", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const results = browser.webRequest.onBeforeRequest.emitSync(syntheticRequest({ parentFrameId: undefined }));
   assert.deepEqual(results, [undefined]);
   assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
@@ -245,13 +251,13 @@ test("directly delivered child-frame metadata suspends before destination inspec
   const canary = "EXTERNAL_FRAME_CANARY_5dd3";
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const results = browser.webRequest.onBeforeRequest.emitSync(syntheticRequest({
     url: `https://external.test.invalid/${canary}`,
     type: "sub_frame",
     parentFrameId: 0,
   }));
-  assert.deepEqual(results, [undefined]);
+  assert.deepEqual(results, [undefined, undefined]);
   assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
   assert.equal(adapter.getState().networkAction, "ALLOW");
   assert.equal(adapter.isRequestObserverAttached(), false);
@@ -263,11 +269,11 @@ test("directly delivered child-frame metadata suspends before destination inspec
 test("tab updates cannot erase a delivered child-frame assessment lock", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   assert.deepEqual(browser.webRequest.onBeforeRequest.emitSync(syntheticRequest({
     type: "sub_frame",
     parentFrameId: 0,
-  })), [undefined]);
+  })), [undefined, undefined]);
   await browser.tabs.onUpdated.emit(1, { title: "Synthetic course" }, {
     id: 1,
     windowId: 1,
@@ -312,13 +318,14 @@ for (const assessmentTransition of [
       return originalSet(values);
     };
     const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-    await adapter.start();
+    await startWithSyntheticNavigation(adapter, browser);
     assert.deepEqual(browser.webRequest.onBeforeRequest.emitSync(syntheticRequest()), [undefined]);
     await activityEntered;
     const transitionResults = browser.webRequest.onBeforeRequest.emitSync(
       syntheticRequest(assessmentTransition.request),
     );
-    assert.deepEqual(transitionResults, [undefined]);
+    const expectedListenerCount = assessmentTransition.request.type ? 2 : 1;
+    assert.deepEqual(transitionResults, Array(expectedListenerCount).fill(undefined));
     assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
     assert.equal(adapter.getState().networkAction, "ALLOW");
     assert.equal(adapter.isRequestObserverAttached(), false);
@@ -331,12 +338,12 @@ for (const assessmentTransition of [
 test("suspected top-level assessment request stores no row, suspends, and remains ALLOW", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const results = browser.webRequest.onBeforeRequest.emitSync(syntheticRequest({
     url: "https://canvas.test.invalid/quizzes/synthetic",
     type: "main_frame",
   }));
-  assert.deepEqual(results, [undefined]);
+  assert.deepEqual(results, [undefined, undefined]);
   assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
   assert.equal(adapter.getState().networkAction, "ALLOW");
   assert.equal(adapter.isRequestObserverAttached(), false);
@@ -347,7 +354,7 @@ test("suspected top-level assessment request stores no row, suspends, and remain
 test("unrelated tabs and initiators cannot create categorical activity", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   browser.webRequest.onBeforeRequest.emitSync({
     url: "https://optional.test.invalid/collect",
     initiator: "https://unrelated.test.invalid/page",
@@ -366,7 +373,7 @@ test("T-PRIVATE-01 private fake-browser tabs are excluded before reconstruction"
     { id: 1, windowId: 1, incognito: true, url: "https://canvas.test.invalid/courses/private" },
   ] });
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   assert.equal(adapter.getState().state, "IDLE");
   assert.deepEqual(adapter.getState().surfaces, {});
 });
@@ -374,7 +381,7 @@ test("T-PRIVATE-01 private fake-browser tabs are excluded before reconstruction"
 test("T-PERMISSION-01 permission revoke and add require full reconstruction", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   browser.permissions.origins = [];
   await browser.permissions.onRemoved.emit({ origins: ["https://canvas.test.invalid/*"] });
   await flushAsyncWork();
@@ -382,6 +389,8 @@ test("T-PERMISSION-01 permission revoke and add require full reconstruction", as
   browser.permissions.origins = ["https://canvas.test.invalid/*"];
   await browser.permissions.onAdded.emit({ origins: ["https://canvas.test.invalid/*"] });
   await flushAsyncWork();
+  assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
+  completeSyntheticNavigation(browser, browser.tabs.rows[0]);
   assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
 });
 
@@ -394,20 +403,22 @@ test("T-RESTART-02 simulated MV3 suspension loses globals and reconstructs", asy
   assert.equal(first.isRequestObserverAttached(), false);
   const second = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 200 });
   await second.start();
-  assert.equal(second.getState().state, "ACTIVE_OBSERVE");
-  assert.equal(second.isRequestObserverAttached(), true);
+  assert.equal(second.getState().state, "ASSESSMENT_SAFE");
+  assert.equal(second.isRequestObserverAttached(), false);
 });
 
 test("T-DISABLE-01 T-DISABLE-02 emergency disable persists and re-enable reconstructs", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   await adapter.handleMessage({ command: "TOGGLE_DISABLED" });
   assert.equal(adapter.getState().state, "DISABLED");
   assert.equal(adapter.isRequestObserverAttached(), false);
   await adapter.reconstruct("WAKE");
   assert.equal(adapter.getState().state, "DISABLED");
   await adapter.handleMessage({ command: "TOGGLE_DISABLED" });
+  assert.equal(adapter.getState().state, "ASSESSMENT_SAFE");
+  completeSyntheticNavigation(browser, browser.tabs.rows[0]);
   assert.equal(adapter.getState().state, "ACTIVE_OBSERVE");
 });
 
@@ -425,7 +436,7 @@ test("emergency disable detaches before a pending settings write", async () => {
     return originalSet(values);
   };
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const disabling = adapter.handleMessage({ command: "TOGGLE_DISABLED" });
   await settingsEntered;
   browser.tabs.onUpdated.emitSync(1, {}, browser.tabs.rows[0]);
@@ -453,7 +464,7 @@ test("enrollment removal detaches before a pending settings write", async () => 
     return originalSet(values);
   };
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   const removing = adapter.handleMessage({ command: "REMOVE_ENROLLMENT" });
   await settingsEntered;
   browser.tabs.onUpdated.emitSync(1, {}, browser.tabs.rows[0]);
@@ -471,7 +482,7 @@ for (const transition of ["assessment navigation", "permission revocation"]) {
   test(`${transition} discards pending activity before any queued audit read`, async () => {
     const browser = makeFakeBrowser();
     const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW });
-    await adapter.start();
+    await startWithSyntheticNavigation(adapter, browser);
     const local = browser.storage.local;
     const set = local.set.bind(local);
     let release, entered;
@@ -523,7 +534,7 @@ for (const privacyAction of [
       return originalSet(values);
     };
     const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-    await adapter.start();
+    await startWithSyntheticNavigation(adapter, browser);
     assert.deepEqual(browser.webRequest.onBeforeRequest.emitSync(syntheticRequest()), [undefined]);
     await activityEntered;
     const action = adapter.handleMessage({ command: privacyAction.command });
@@ -541,12 +552,12 @@ for (const privacyAction of [
 test("T-RETENTION-02 delete-history readback preserves settings", async () => {
   const browser = makeFakeBrowser({ activity: [{ invalid: true }] });
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   assert.equal(adapter.getState().state, "UNCERTAIN_ALLOW");
 
   const healthy = makeFakeBrowser();
   const active = createObservationAdapter(healthy, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await active.start();
+  await startWithSyntheticNavigation(active, healthy);
   healthy.webRequest.onBeforeRequest.emitSync({
     url: "https://canvas.test.invalid/courses/synthetic/file.css",
     initiator: "https://canvas.test.invalid/courses/synthetic",
@@ -579,7 +590,7 @@ test("T-RETENTION-02 deletion waits for earlier writes and cannot be repopulated
     return originalSet(values);
   };
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW, monotonic: () => 100 });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   browser.webRequest.onBeforeRequest.emitSync({
     url: "https://canvas.test.invalid/courses/synthetic/file.css",
     initiator: "https://canvas.test.invalid/courses/synthetic",
@@ -605,7 +616,7 @@ test("T-RETENTION-01 local alarm prunes records at the 24-hour deadline", async 
     now: () => currentTime,
     monotonic: () => 100,
   });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   browser.webRequest.onBeforeRequest.emitSync({
     url: "https://canvas.test.invalid/courses/synthetic/file.css",
     initiator: "https://canvas.test.invalid/courses/synthetic",
@@ -660,7 +671,7 @@ test("T-ADAPTER-03 GET_AUDIT_EXPORT returns valid audit export without sensitive
     now: () => FIXED_NOW,
     monotonic: () => 100,
   });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
 
   browser.webRequest.onBeforeRequest.emitSync({
     url: `${canvasOrigin}/courses/123/module.css`,
@@ -711,7 +722,7 @@ test("T-ADAPTER-04 DELETE_ACTIVITY empties audit export records while preserving
     now: () => FIXED_NOW,
     monotonic: () => 100,
   });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
 
   browser.webRequest.onBeforeRequest.emitSync({
     url: "https://canvas.test.invalid/courses/synthetic/file.css",
@@ -743,7 +754,7 @@ test("T-ADAPTER-04 DELETE_ACTIVITY empties audit export records while preserving
 test("a delayed export read cannot restore cleared activity on a later disable", async () => {
   const browser = makeFakeBrowser();
   const adapter = createObservationAdapter(browser, "synthetic", { now: () => FIXED_NOW });
-  await adapter.start();
+  await startWithSyntheticNavigation(adapter, browser);
   browser.webRequest.onBeforeRequest.emitSync(syntheticRequest());
   await flushAsyncWork();
   assert.equal(browser.storage.local.data.gate2Activity.length, 1);

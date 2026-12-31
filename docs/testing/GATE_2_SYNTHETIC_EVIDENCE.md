@@ -67,7 +67,11 @@ The adapter also validates `parentFrameId` as an integer no smaller than `-1`. M
 
 Exact hosted-Canvas enrollment is reconciled as a single-origin transaction. Deterministic popup/API tests hold alpha as the prior enrollment, request beta, read back beta from adapter storage, revoke alpha, and verify that only beta remains granted. Failure tests prove either that alpha's enrollment and permission are restored or that a residual grant is counted visibly while the adapter remains `UNCERTAIN_ALLOW`. Startup reconciliation removes only mismatched exact hosted-Canvas grants and any browser-reported provider wildcard grant; it preserves the enrolled exact origin and both standing synthetic hosts.
 
-This is adapter-level evidence only. With the exact two-host permission contract, no content script, and no navigation-wide permission, the prototype cannot prove that a real browser will deliver a child navigation to an origin outside those two hosts or reconstruct still-present frames after a service-worker restart. The direct child-frame injection test proves behavior if such metadata reaches the adapter; it does **not** prove external-subframe discovery in Firefox or Chromium. Therefore useful `ACTIVE_OBSERVE` with complete external-frame awareness remains a browser-runtime design blocker, not a verified Gate 2 capability.
+## Wake and navigation evidence
+
+Run `node --test tests/gate2/document-wake.test.mjs`. The in-memory tests recreate a runtime with the same course tab and storage, with and without a suspend callback. They verify that a pre-existing document stays paused, a fresh course load without a delivered child can resume observation, and a delivered child during loading keeps observation paused across windows. Metadata-only updates, retired listeners, and failed or superseded starts cannot change the current document's observation state. Alarm and popup wakeups prune expired rows before observation can resume, and a suspension during alarm I/O rolls back an in-flight record. The tests also exercise listener-registration failure and recovery.
+
+This is adapter-level evidence. The exact permissions do not supply a frame inventory for an already-open document. Native wake behavior, navigation event ordering, and delivery of ungranted child-frame events remain browser acceptance gates for Chromium and Firefox. See [issue #6](https://github.com/reycarrorg/canvas-privacy-guard/issues/6).
 
 ## Gate status
 
