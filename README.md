@@ -1,4 +1,23 @@
-# Canvas Privacy Guard
+<div align="center">
+  <h1>Canvas Privacy Guard</h1>
+  <p><strong>See what the extension observes and when it stops observing.</strong></p>
+  <p>Canvas LMS · Observation only · Source available</p>
+  <p><a href="#review-the-data-flow">Review the data flow</a> · <a href="#project-status">Project status</a> · <a href="#documentation">Documentation</a> · <a href="#licensing">Licensing</a></p>
+</div>
+
+## Review the data flow
+
+Follow one synthetic event from permission to export. You can review each step without installing the extension or opening a course.
+
+| Question | Evidence to inspect |
+| --- | --- |
+| Which site is in scope? | Compare the optional origins in the [Firefox manifest](extension/manifest.firefox.json) with the selected origin in the [activation contract](docs/contracts/ACTIVATION_STATE_MACHINE.md). |
+| When should observation stop? | Trace an unknown assessment route through the [classification rules](docs/contracts/EVENT_CLASSIFICATION.md). Expect observation to pause and the request to proceed. |
+| What survives locally? | Compare the [retention policy](docs/contracts/METADATA_AND_RETENTION.md) with the [audit schema](docs/contracts/audit-export.schema.json). A course answer has no place in either record. |
+
+For the test cases and their limits, read the [synthetic evidence](docs/testing/GATE_2_SYNTHETIC_EVIDENCE.md). A local audit describes observed activity. It cannot tell you that the institution stopped receiving traffic.
+
+### Project purpose
 
 Canvas Privacy Guard is a public, research-first project for understanding and reducing nonessential telemetry in Canvas LMS without falsifying assessment records, bypassing authentication, or interfering with answer saving and submission.
 
