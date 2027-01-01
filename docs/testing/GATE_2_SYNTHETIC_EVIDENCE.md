@@ -71,6 +71,8 @@ Exact hosted-Canvas enrollment is reconciled as a single-origin transaction. Det
 
 Run `node --test tests/gate2/document-wake.test.mjs`. The in-memory tests recreate a runtime with the same course tab and storage, with and without a suspend callback. They verify that a pre-existing document stays paused, a fresh course load without a delivered child can resume observation, and a delivered child during loading keeps observation paused across windows. Metadata-only updates, retired listeners, and failed or superseded starts cannot change the current document's observation state. Alarm and popup wakeups prune expired rows before observation can resume, and a suspension during alarm I/O rolls back an in-flight record. The tests also exercise listener-registration failure and recovery.
 
+Run `node --test tests/gate2/privacy-wake-races.test.mjs` to exercise the Chromium and Firefox background entry modules with in-memory browser events. The cases cover clear and site removal during delayed reconciliation or storage writes, alarm cleanup failure, permission revocation during wake, and a tab restored between HTTP and tab completion. Activity remains cleared after successful removal from storage, and a restored tab still requires fresh navigation evidence.
+
 This is adapter-level evidence. The exact permissions do not supply a frame inventory for an already-open document. Native wake behavior, navigation event ordering, and delivery of ungranted child-frame events remain browser acceptance gates for Chromium and Firefox. See [issue #6](https://github.com/reycarrorg/canvas-privacy-guard/issues/6).
 
 ## Gate status

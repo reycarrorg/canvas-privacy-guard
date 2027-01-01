@@ -592,7 +592,15 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       const key = `tab:${String(tabId)}`;
       const prior = coreState.surfaces[key];
       const next = surfaceFromTab(tab, enrolledOrigins, monotonic());
-      if (changeInfo.status === "loading" && (next || prior || pendingNavigations.has(key))) {
+      const discarded = changeInfo.discarded === true || tab.discarded === true || tab.status === "unloaded";
+      const discardChanged = discarded || changeInfo.discarded === false;
+      if (discardChanged) {
+        // A restored tab can reuse its ID and URL with an older load still pending.
+        pendingNavigations.delete(key);
+        loadingTabs.delete(key);
+        confirmedTabs.delete(key);
+      }
+      if (!discarded && changeInfo.status === "loading" && (next || prior || pendingNavigations.has(key))) {
         loadingTabs.set(key, loadingTabs.get(key) ?? false);
       }
       if (tab.status !== "complete" || tab.discarded === true || next?.assessment !== "not_suspected") {
@@ -760,37 +768,45 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
 
   async function deleteActivity() {
     const readbackEmpty = await enqueueActivity(async () => {
+      // Fence older settings rollbacks even if storage removal succeeds but
+      // its alarm cleanup or readback fails. The store remains authoritative.
+      deletionRevision += 1;
+      committedActivity = null;
       await callApi(browserApi.storage.local, "remove", ACTIVITY_KEY);
       await callApi(browserApi.alarms, "clear", RETENTION_ALARM);
       const readback = await callApi(browserApi.storage.local, "get", ACTIVITY_KEY);
       const empty = readback?.[ACTIVITY_KEY] === undefined;
-      if (empty) {
-        deletionRevision += 1;
-        committedActivity = [];
-      }
+      if (empty) committedActivity = [];
       return empty;
     });
     dispatch({ kind: "DELETE_ACTIVITY", readbackEmpty, nowMonotonic: monotonic() });
     return readbackEmpty;
   }
 
+  async function readView() {
+    const revision = deletionRevision;
+    const activity = await enqueueActivity(readActivity);
+    const settings = await readSettings();
+    // A delayed settings result cannot return history from before Clear.
+    return makeViewModel(
+      coreState,
+      revision === deletionRevision ? activity : [],
+      settings.enrolledOrigins[0] || null,
+      residualPermissionCount,
+    );
+  }
+
   async function handleMessage(message) {
     if (!message || typeof message !== "object") return { ok: false, code: "INVALID_COMMAND" };
     try {
-      if (suspended) await reconstruct();
+      if (suspended) {
+        const waking = reconstruct();
+        // Clear and removal must fence audit reads before a tab snapshot can finish.
+        if (message.command !== "DELETE_ACTIVITY" && message.command !== "REMOVE_ENROLLMENT") await waking;
+      }
       if (message.command === "GET_VIEW") {
         if (pendingPrivacyActions > 0) await privacyQueue;
-        const activity = await enqueueActivity(readActivity);
-        const settings = await readSettings();
-        return {
-          ok: true,
-          view: makeViewModel(
-            coreState,
-            activity,
-            settings.enrolledOrigins[0] || null,
-            residualPermissionCount,
-          ),
-        };
+        return { ok: true, view: await readView() };
       }
       if (message.command === "GET_AUDIT_EXPORT") {
         if (pendingPrivacyActions > 0) return { ok: false, code: "AUDIT_STATE_CHANGED" };
@@ -832,17 +848,10 @@ export function createObservationAdapter(browserApi, browserFamily, options = {}
       } else {
         return { ok: false, code: "UNKNOWN_COMMAND" };
       }
-      const activity = await enqueueActivity(readActivity);
-      const settings = await readSettings();
       return {
         ok: refusal === null,
         ...(refusal === null ? {} : { code: refusal }),
-        view: makeViewModel(
-          coreState,
-          activity,
-          settings.enrolledOrigins[0] || null,
-          residualPermissionCount,
-        ),
+        view: await readView(),
       };
     } catch {
       enterFault("ADAPTER_ERROR");
