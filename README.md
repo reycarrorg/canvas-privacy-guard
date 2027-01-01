@@ -15,6 +15,8 @@ The [evidence note](https://github.com/reycarrorg/canvas-privacy-guard/pull/8) d
 
 Remaining gates include real interactive permission grant/revoke, external-frame discovery under the permitted scope, Firefox lifecycle and package verification. Passing synthetic checks does not grant authority to enforce traffic or test real student data.
 
+After the background restarts, observation stays paused for already-open Canvas documents until each affected tab loads a fresh, verifiable course page or closes. The popup shows the pause and how to resume. Redacted history still follows its original expiry deadlines while observation is paused. See the [synthetic wake checks](docs/testing/GATE_2_SYNTHETIC_EVIDENCE.md#wake-and-navigation-evidence).
+
 ## Project status
 
 **Gate 2 authenticated-origin preview review — synthetic runtime evidence plus real-origin source support; no browser installation, production privacy enforcement, or release has been authorized.**

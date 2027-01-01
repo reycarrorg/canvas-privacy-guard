@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 import { createObservationAdapter } from "../../extension/shared/browser-adapter.mjs";
-import { makeFakeBrowser, flushAsyncWork } from "./fake-browser.mjs";
+import { makeFakeBrowser, flushAsyncWork, startWithSyntheticNavigation } from "./fake-browser.mjs";
 
 const FIXED_NOW = Date.parse("2026-01-01T12:07:39Z");
 
@@ -73,7 +73,7 @@ export async function runSyntheticHarness() {
       now: () => FIXED_NOW,
       monotonic: () => 100 + ordinal,
     });
-    await adapter.start();
+    await startWithSyntheticNavigation(adapter, browser);
     const [, rawDestination, type, method] = flow;
     const results = browser.webRequest.onBeforeRequest.emitSync({
       url: `${destination(rawDestination)}?FORBIDDEN_CANARY_QUERY_91d7#FORBIDDEN_CANARY_FRAGMENT_91d7`,
