@@ -1,4 +1,5 @@
 <div align="center">
+  <img src="docs/branding/concepts/a.png" width="112" height="112" alt="Canvas Privacy Guard · Open syllabus">
   <h1>Canvas Privacy Guard</h1>
   <p><strong>See what the extension observes and when it stops observing.</strong></p>
   <p>Canvas LMS · Observation only · Source available</p>
